@@ -1,0 +1,100 @@
+# iOS client ↔ Wall Star API mapping
+
+Server view of the same contracts documented in `wall-star-ios/docs/BACKEND_INTEGRATION.md`.
+
+## Base URL
+
+- Local Simulator default: `http://127.0.0.1:3000`
+- iOS reads `WALL_STAR_API_BASE_URL` from Info.plist (XcodeGen / build setting).
+
+## Errors
+
+All non-2xx JSON bodies:
+
+```json
+{ "code": "<stable_code>", "message": "human text" }
+```
+
+| `code` | HTTP | iOS handling |
+|--------|------|----------------|
+| `not_found` | 404 | `InviteServiceError.serverError` |
+| `invite_expired` | 410 | `InviteServiceError.expired` |
+| `validation_error` | 400 | `InviteServiceError.serverError` |
+| `internal_error` | 503 | `InviteServiceError.serverError` |
+
+Transport failures map to `InviteServiceError.offline`.
+
+## `InviteServiceProtocol`
+
+### `resolveInvite(code:)`
+
+- **HTTP:** `GET /v1/invites/resolve/:code`
+- **Response 200:**
+
+```json
+{
+  "invite": {
+    "id": "<uuid>",
+    "code": "WOLVES26",
+    "game_id": "game-team-wed",
+    "game_title": "Beat the Clock (60s)",
+    "inviter_name": "Maya R.",
+    "community_name": "Wolves Squad",
+    "status": "pending",
+    "last_error_message": null,
+    "created_label": "Today"
+  }
+}
+```
+
+JSON keys use **snake_case**; iOS decodes with `keyDecodingStrategy = .convertFromSnakeCase` into `InviteItem`.
+
+### `retryInvite(_:)`
+
+- **HTTP:** `POST /v1/invites/:id/retry` where `:id` is the invite UUID from resolve.
+- **Response 200:** same `{ "invite": { ... } }` shape with `status: "pending"`.
+
+## `LeaderboardSyncServiceProtocol`
+
+### `submitSet(_:profile:)`
+
+- **HTTP:** `POST /v1/sets` (fire-and-forget on device when profile is approved and `gameID` is set)
+- **Headers:** `Idempotency-Key: <client_set_id>` (optional; body idempotency also supported)
+- **Body (snake_case):**
+
+| Field | Source (`SetRecord` / `PlayerProfile`) |
+|-------|----------------------------------------|
+| `client_set_id` | `SetRecord.id` (must be UUID) |
+| `client_player_id` | `PlayerProfile.id` |
+| `game_id` | `SetRecord.gameID` |
+| `mode` | `SetRecord.mode.rawValue` |
+| `total_reps` | `SetRecord.totalReps` |
+| `right_reps` | `SetRecord.rightReps` |
+| `left_reps` | `SetRecord.leftReps` |
+| `fakes` | `SetRecord.fakes` |
+| `catches` | `SetRecord.catches` |
+| `drops` | `SetRecord.drops` |
+| `duration_seconds` | `SetRecord.durationSeconds` |
+| `routine_title` | `SetRecord.routineTitle` |
+
+**Response 201 / 200:** `{ "id", "client_set_id", "status": "accepted", "idempotent": boolean }`
+
+Server maps `game_id` string to Postgres `games.client_game_id` or `slug` (seed: `game-team-wed` → Beat the Clock).
+
+## Bootstrap (optional catalog refresh)
+
+- **HTTP:** `GET /v1/bootstrap`
+- iOS `APIBootstrapService` can merge `catalog.games` into local `GameDefinition` titles; full shape still differs from rich `SeedData` leaderboards (local-only until games API ships).
+
+## Onboarding (MVP, not wired to UI yet)
+
+- **HTTP:** `POST /v1/onboarding/claim`
+- **Body:** `display_name`, `age_band`, optional `device_install_id` (UUID), optional `invite_code`
+
+## Seed parity
+
+| Code | API behavior |
+|------|----------------|
+| `WOLVES26` | Active; `game_id` = `game-team-wed` |
+| `TONYLOWE` | Active; no community game (generic titles) |
+| `OLDCHALL` | `410 invite_expired` |
