@@ -1,0 +1,41 @@
+import Fastify from "fastify";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
+
+import { ApiError, errorBody, ApiErrorCode } from "./errors.js";
+import { registerIdempotency } from "./middleware/idempotency.js";
+import { registerBootstrapRoutes } from "./routes/bootstrap.js";
+import { registerHealthRoutes } from "./routes/health.js";
+import { registerV1Routes } from "./routes/v1.js";
+
+export async function buildApp() {
+  const app = Fastify({ logger: true });
+
+  await app.register(swagger, {
+    openapi: {
+      info: {
+        title: "Wall Star API",
+        version: "0.1.0",
+        description: "COPPA-safe lacrosse wall-ball backend (MVP scaffold)",
+      },
+      tags: [{ name: "v1" }],
+    },
+  });
+  await app.register(swaggerUi, { routePrefix: "/docs" });
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof ApiError) {
+      void reply.status(error.statusCode).send(errorBody(error.code, error.message));
+      return;
+    }
+    app.log.error(error);
+    void reply.status(500).send(errorBody(ApiErrorCode.internal, "Internal server error"));
+  });
+
+  await registerIdempotency(app);
+  await registerHealthRoutes(app);
+  await registerBootstrapRoutes(app);
+  await registerV1Routes(app);
+
+  return app;
+}

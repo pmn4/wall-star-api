@@ -1,0 +1,30 @@
+/** Stable API error codes (spec §5). */
+export const ApiErrorCode = {
+  unauthorized: "unauthorized",
+  forbidden: "forbidden",
+  notFound: "not_found",
+  validation: "validation_error",
+  conflict: "conflict",
+  idempotencyReplay: "idempotency_replay",
+  rateLimited: "rate_limited",
+  internal: "internal_error",
+  notImplemented: "not_implemented",
+  parentApprovalRequired: "parent_approval_required",
+} as const;
+
+export type ApiErrorCode = (typeof ApiErrorCode)[keyof typeof ApiErrorCode];
+
+export class ApiError extends Error {
+  readonly code: ApiErrorCode;
+  readonly statusCode: number;
+
+  constructor(code: ApiErrorCode, message: string, statusCode: number) {
+    super(message);
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
+export function errorBody(code: ApiErrorCode, message: string): { code: string; message: string } {
+  return { code, message };
+}
