@@ -11,13 +11,14 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/games/:gameId/leaderboard` | Stub |
 | POST | `/v1/games/:gameId/sessions` | Stub |
 | GET | `/v1/sessions/:sessionId` | Stub |
-| POST | `/v1/sets` | Stub (idempotency via `client_set_id` + `Idempotency-Key` planned) |
+| POST | `/v1/sets` | **Implemented** — idempotent on `client_set_id` |
 | GET | `/v1/sets/:setId` | Stub |
 | GET | `/v1/routines` | Stub |
 | GET | `/v1/routines/:routineId` | Stub |
 | POST | `/v1/invites` | Stub |
-| GET | `/v1/invites/:code` | Stub |
-| POST | `/v1/onboarding/claim` | Stub |
+| GET | `/v1/invites/resolve/:code` | **Implemented** — public invite lookup |
+| POST | `/v1/invites/:id/retry` | **Implemented** — refresh failed invite |
+| POST | `/v1/onboarding/claim` | **Implemented** — MVP device claim |
 | POST | `/v1/households` | Stub |
 | GET | `/v1/households/me` | Stub |
 | GET | `/v1/parent/approvals` | Stub + **parent guard** |

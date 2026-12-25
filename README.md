@@ -39,6 +39,8 @@ curl -s http://127.0.0.1:3000/v1/bootstrap | jq '.catalog.games'
 
 Route table: [ROUTES.md](./ROUTES.md). Swagger UI: http://127.0.0.1:3000/docs
 
+iOS field mapping: [docs/IOS_CLIENT.md](./docs/IOS_CLIENT.md).
+
 ## Architecture
 
 ```mermaid

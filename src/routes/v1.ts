@@ -13,7 +13,6 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
   registerStub(app, "GET", "/v1/games/:gameId/leaderboard");
   registerStub(app, "POST", "/v1/games/:gameId/sessions");
   registerStub(app, "GET", "/v1/sessions/:sessionId");
-  registerStub(app, "POST", "/v1/sets");
   registerStub(app, "GET", "/v1/sets/:setId");
 
   // §4.3 — routines
@@ -22,8 +21,6 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
 
   // §4.4 — invites & onboarding
   registerStub(app, "POST", "/v1/invites");
-  registerStub(app, "GET", "/v1/invites/:code");
-  registerStub(app, "POST", "/v1/onboarding/claim");
 
   // §4.5 — households & parent zone
   registerStub(app, "POST", "/v1/households");
