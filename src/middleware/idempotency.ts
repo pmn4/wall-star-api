@@ -4,9 +4,15 @@ import { getPool } from "../db.js";
 
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+/** Routes that dedupe on domain keys; header idempotency must not shadow them. */
+function skipsHeaderIdempotency(request: FastifyRequest): boolean {
+  const path = request.routeOptions.url ?? request.url.split("?")[0];
+  return request.method === "POST" && path === "/v1/sets";
+}
+
 export async function registerIdempotency(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!MUTATING.has(request.method)) {
+    if (!MUTATING.has(request.method) || skipsHeaderIdempotency(request)) {
       return;
     }
     const key = request.headers["idempotency-key"];
@@ -32,6 +38,9 @@ export async function registerIdempotency(app: FastifyInstance): Promise<void> {
   });
 
   app.addHook("onSend", async (request, reply, payload) => {
+    if (skipsHeaderIdempotency(request)) {
+      return payload;
+    }
     const key = (request as FastifyRequest & { idempotencyKey?: string }).idempotencyKey;
     const route = (request as FastifyRequest & { idempotencyRoute?: string }).idempotencyRoute;
     if (!key || !route || reply.statusCode >= 500) {
