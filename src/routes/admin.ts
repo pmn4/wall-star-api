@@ -10,12 +10,26 @@ import {
   createAdminSessionToken,
   verifyAdminSessionToken,
 } from "../admin/session.js";
+import { registerAdminApiRoutes } from "../admin/adminApi.js";
 import { fetchAdminStats } from "../admin/stats.js";
 import { readAdminStatic } from "../admin/staticAssets.js";
 import {
   adminNotConfiguredPage,
+  auditLogsListPage,
+  chartsPage,
+  communitiesListPage,
+  communityDetailPage,
   dashboardPage,
+  devicesListPage,
+  gameDetailPage,
+  gamesListPage,
+  inviteDetailPage,
+  invitesListPage,
   loginPage,
+  playerDetailPage,
+  playersListPage,
+  setDetailPage,
+  setsListPage,
 } from "../admin/templates.js";
 import { adminAuthEnabled, config, getAdminCreds } from "../config.js";
 
@@ -124,6 +138,53 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     void reply.type("text/html").send(dashboardPage());
   });
 
+  app.get("/admin/charts", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(chartsPage());
+  });
+
+  app.get("/admin/games", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(gamesListPage());
+  });
+  app.get("/admin/games/:id", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(gameDetailPage());
+  });
+
+  app.get("/admin/communities", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(communitiesListPage());
+  });
+  app.get("/admin/communities/:id", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(communityDetailPage());
+  });
+
+  app.get("/admin/invites", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(invitesListPage());
+  });
+  app.get("/admin/invites/:id", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(inviteDetailPage());
+  });
+
+  app.get("/admin/sets", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(setsListPage());
+  });
+  app.get("/admin/sets/:id", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(setDetailPage());
+  });
+
+  app.get("/admin/players", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(playersListPage());
+  });
+  app.get("/admin/players/:id", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(playerDetailPage());
+  });
+
+  app.get("/admin/devices", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(devicesListPage());
+  });
+
+  app.get("/admin/audit-logs", { preHandler: requireAdmin }, async (_request, reply) => {
+    void reply.type("text/html").send(auditLogsListPage());
+  });
+
   app.get(
     "/admin/api/stats",
     { preHandler: requireAdmin },
@@ -132,4 +193,6 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       void reply.send(stats);
     },
   );
+
+  registerAdminApiRoutes(app, requireAdmin);
 }

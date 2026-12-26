@@ -60,4 +60,80 @@ describe("admin dashboard auth", () => {
     expect(typeof body.counts.invites).toBe("number");
     expect(typeof body.database.connected).toBe("boolean");
   });
+
+  it("rejects /admin/api/games without a session", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/admin/api/games",
+      headers: { accept: "application/json" },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("returns paginated games after login", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/admin/login",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: "username=test-admin&password=test-password-xy",
+    });
+    const cookie = login.headers["set-cookie"];
+    const cookieHeader = Array.isArray(cookie) ? cookie.join("; ") : String(cookie);
+
+    const games = await app.inject({
+      method: "GET",
+      url: "/admin/api/games?limit=5",
+      headers: { accept: "application/json", cookie: cookieHeader },
+    });
+    expect([200, 503]).toContain(games.statusCode);
+    if (games.statusCode === 200) {
+      const body = games.json() as {
+        items: unknown[];
+        pagination: { limit: number; offset: number; total: number };
+      };
+      expect(body.pagination.limit).toBe(5);
+      expect(Array.isArray(body.items)).toBe(true);
+    }
+  });
+
+  it("returns charts overview after login when database is up", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/admin/login",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: "username=test-admin&password=test-password-xy",
+    });
+    const cookie = login.headers["set-cookie"];
+    const cookieHeader = Array.isArray(cookie) ? cookie.join("; ") : String(cookie);
+
+    const charts = await app.inject({
+      method: "GET",
+      url: "/admin/api/charts/overview",
+      headers: { accept: "application/json", cookie: cookieHeader },
+    });
+    expect([200, 503]).toContain(charts.statusCode);
+    if (charts.statusCode === 200) {
+      const body = charts.json() as { setsDaily: unknown[]; inviteUseTotal: number };
+      expect(Array.isArray(body.setsDaily)).toBe(true);
+      expect(typeof body.inviteUseTotal).toBe("number");
+    }
+  });
+
+  it("rejects invalid game id on detail API", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/admin/login",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: "username=test-admin&password=test-password-xy",
+    });
+    const cookie = login.headers["set-cookie"];
+    const cookieHeader = Array.isArray(cookie) ? cookie.join("; ") : String(cookie);
+
+    const bad = await app.inject({
+      method: "GET",
+      url: "/admin/api/games/not-a-uuid",
+      headers: { accept: "application/json", cookie: cookieHeader },
+    });
+    expect(bad.statusCode).toBe(400);
+  });
 });
