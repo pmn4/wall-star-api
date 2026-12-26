@@ -1,4 +1,4 @@
-/** Admin HTML shells — dark Wall⍟Star theme, Chart.js on charts page. ~Nas (probably): "HTML in the light, JSON in the fight." */
+/** Admin HTML shells — dark Wall Star theme (glyph ✪), Chart.js on charts page. ~Nas (probably): "HTML in the light, JSON in the fight." */
 
 export function escapeHtml(s: string): string {
   return s
@@ -135,14 +135,14 @@ function adminShell(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(title)} — Wall⍟Star Admin</title>${HEAD_ICONS}
+  <title>${escapeHtml(title)} — Wall Star Admin</title>${HEAD_ICONS}
   <style>${SHARED_STYLES}</style>${extraHead}
 </head>
 <body>
   <div class="stars" aria-hidden="true"></div>
   <div class="wrap">
     <header>
-      <div class="logo"><span class="accent">✪</span> Wall<span class="accent">⍟</span>Star <span class="badge">Admin</span></div>
+      <div class="logo"><span class="accent" aria-hidden="true">✪</span> Wall Star <span class="badge">Admin</span></div>
       <form method="post" action="/admin/logout" style="margin:0"><button type="submit" class="btn-ghost">Sign out</button></form>
     </header>
     ${navHtml(activeKey)}
@@ -160,14 +160,14 @@ export function loginPage(error?: string): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Wall⍟Star Admin — Sign in</title>${HEAD_ICONS}
+  <title>Wall Star Admin — Sign in</title>${HEAD_ICONS}
   <style>${SHARED_STYLES}</style>
 </head>
 <body>
   <div class="stars" aria-hidden="true"></div>
   <div class="wrap login-box">
     <div class="logo" style="justify-content:center;margin-bottom:1.5rem">
-      <span class="accent">✪</span> Wall<span class="accent">⍟</span>Star
+      <span class="accent" aria-hidden="true">✪</span> Wall Star
     </div>
   <div class="card">
     <h1 style="font-size:1.35rem;text-align:center">Admin</h1>
