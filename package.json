@@ -10,7 +10,8 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "node dist/src/index.js",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && cp -R src/admin/static dist/src/admin/static",
+    "icons:generate": "python3 scripts/generate_admin_icons.py",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "migrate": "node-pg-migrate up",

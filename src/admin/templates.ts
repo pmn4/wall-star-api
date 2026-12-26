@@ -1,5 +1,9 @@
 /** Dark Wall⍟Star admin UI — matches iOS palette (#09060E / #E82A8C). ~Nas (probably): "One mic, one theme, one dashboard." */
 
+const HEAD_ICONS = `
+  <link rel="icon" href="/admin/favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" href="/admin/apple-touch-icon.png" />`;
+
 const SHARED_STYLES = `
   :root {
     --bg: #09060E;
@@ -81,7 +85,7 @@ export function loginPage(error?: string): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Wall⍟Star Admin — Sign in</title>
+  <title>Wall⍟Star Admin — Sign in</title>${HEAD_ICONS}
   <style>${SHARED_STYLES}</style>
 </head>
 <body>
@@ -113,7 +117,7 @@ export function dashboardPage(): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Wall⍟Star Admin</title>
+  <title>Wall⍟Star Admin</title>${HEAD_ICONS}
   <style>${SHARED_STYLES}</style>
 </head>
 <body>

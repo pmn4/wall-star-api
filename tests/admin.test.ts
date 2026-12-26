@@ -15,6 +15,13 @@ describe("admin dashboard auth", () => {
     await app.close();
   });
 
+  it("serves admin favicon without auth", async () => {
+    const res = await app.inject({ method: "GET", url: "/admin/favicon.ico" });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toContain("image/x-icon");
+    expect(res.rawPayload.length).toBeGreaterThan(100);
+  });
+
   it("rejects /admin/api/stats without a session", async () => {
     const res = await app.inject({
       method: "GET",

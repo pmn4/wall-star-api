@@ -11,6 +11,7 @@ import {
   verifyAdminSessionToken,
 } from "../admin/session.js";
 import { fetchAdminStats } from "../admin/stats.js";
+import { readAdminStatic } from "../admin/staticAssets.js";
 import {
   adminNotConfiguredPage,
   dashboardPage,
@@ -56,6 +57,14 @@ async function requireAdmin(
 type LoginBody = { username?: string; password?: string };
 
 export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
+  // Browsers request icons without session cookies — keep these public under /admin.
+  app.get("/admin/favicon.ico", async (_request, reply) => {
+    void reply.type("image/x-icon").send(await readAdminStatic("favicon.ico"));
+  });
+  app.get("/admin/apple-touch-icon.png", async (_request, reply) => {
+    void reply.type("image/png").send(await readAdminStatic("apple-touch-icon.png"));
+  });
+
   await app.register(cookie);
   await app.register(formbody);
 
