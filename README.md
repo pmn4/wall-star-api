@@ -39,6 +39,8 @@ curl -s http://127.0.0.1:3000/v1/bootstrap | jq '.catalog.games'
 
 Route table: [ROUTES.md](./ROUTES.md). Swagger UI: http://127.0.0.1:3000/docs
 
+**Admin dashboard** (team login): http://127.0.0.1:3000/admin — set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env` (see `.env.example`).
+
 iOS field mapping: [docs/IOS_CLIENT.md](./docs/IOS_CLIENT.md).
 
 ## Architecture

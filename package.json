@@ -19,6 +19,9 @@
     "heroku-postbuild": "npm run build"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/formbody": "^9.0.2",
+    "@fastify/rate-limit": "^11.3.1",
     "@fastify/swagger": "^9.5.1",
     "@fastify/swagger-ui": "^5.2.2",
     "dotenv": "^16.4.7",
@@ -27,15 +30,15 @@
     "pg": "^8.13.1"
   },
   "devDependencies": {
+    "@eslint/js": "^9.17.0",
     "@types/node": "^22.10.2",
     "@types/pg": "^8.11.10",
     "@typescript-eslint/eslint-plugin": "^8.18.2",
     "@typescript-eslint/parser": "^8.18.2",
-    "@eslint/js": "^9.17.0",
     "eslint": "^9.17.0",
-    "typescript-eslint": "^8.18.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.18.2",
     "vitest": "^2.1.8"
   }
 }

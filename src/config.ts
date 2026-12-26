@@ -1,8 +1,42 @@
 import "dotenv/config";
 
+export function getAdminCreds():
+  | { username: string; password: string }
+  | undefined {
+  const username = process.env.ADMIN_USERNAME?.trim();
+  const password = process.env.ADMIN_PASSWORD?.trim();
+  if (!username || !password) {
+    return undefined;
+  }
+  return { username, password };
+}
+
+export function getAdminSessionSecret(): string {
+  return (
+    process.env.ADMIN_SESSION_SECRET?.trim() ||
+    process.env.ADMIN_PASSWORD?.trim() ||
+    "dev-admin-session-secret-change-me"
+  );
+}
+
 export const config = {
   host: process.env.HOST ?? "0.0.0.0",
   port: Number(process.env.PORT ?? "3000"),
   databaseUrl: process.env.DATABASE_URL ?? "postgres://wallstar:wallstar@localhost:5432/wallstar",
   nodeEnv: process.env.NODE_ENV ?? "development",
+  admin: {
+    cookieName: "wallstar_admin_session",
+    sessionTtlSeconds: Number(process.env.ADMIN_SESSION_TTL_SECONDS ?? "86400"),
+  },
+  deploy: {
+    gitSha:
+      process.env.HEROKU_SLUG_COMMIT?.trim() ||
+      process.env.SOURCE_VERSION?.trim() ||
+      null,
+    herokuRelease: process.env.HEROKU_RELEASE_VERSION?.trim() || null,
+  },
 };
+
+export function adminAuthEnabled(): boolean {
+  return getAdminCreds() !== undefined;
+}

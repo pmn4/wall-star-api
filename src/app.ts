@@ -9,7 +9,9 @@ import { registerHealthRoutes } from "./routes/health.js";
 import { registerInviteRoutes } from "./routes/invites.js";
 import { registerOnboardingRoutes } from "./routes/onboarding.js";
 import { registerSetRoutes } from "./routes/sets.js";
+import { registerAdminRoutes } from "./routes/admin.js";
 import { registerV1Routes } from "./routes/v1.js";
+import { registerAdminRequestLog } from "./middleware/adminRequestLog.js";
 
 export async function buildApp() {
   const app = Fastify({ logger: true });
@@ -36,12 +38,14 @@ export async function buildApp() {
   });
 
   await registerIdempotency(app);
+  await registerAdminRequestLog(app);
   await registerHealthRoutes(app);
   await registerBootstrapRoutes(app);
   await registerInviteRoutes(app);
   await registerSetRoutes(app);
   await registerOnboardingRoutes(app);
   await registerV1Routes(app);
+  await registerAdminRoutes(app);
 
   return app;
 }
