@@ -33,23 +33,28 @@ def _star_polygon(
     return verts
 
 
-def draw_circled_star(draw: ImageDraw.ImageDraw, px: int, color: tuple[int, int, int, int]) -> None:
-    cx = cy = px / 2
+def draw_star_cut_from_circle(
+    draw: ImageDraw.ImageDraw,
+    px: int,
+    fg: tuple[int, int, int, int],
+    bg: tuple[int, int, int, int],
+) -> None:
+    cx = cy = px / 2.0
     diameter = px * 0.70
-    circle_r = diameter / 2
-    stroke = max(1, round(px * 0.042))
+    circle_r = diameter / 2.0
     ring = [cx - circle_r, cy - circle_r, cx + circle_r, cy + circle_r]
-    draw.ellipse(ring, outline=color, width=stroke)
-    star_outer = circle_r * 0.52
-    star_inner = star_outer * 0.40
-    star = _star_polygon(cx, cy, star_outer, star_inner)
-    draw.polygon(star, fill=color)
+    draw.ellipse(ring, fill=fg)
+    band = max(1.5, px * 0.042)
+    cut_outer = circle_r - band * 0.25
+    cut_inner = cut_outer * 0.42
+    star = _star_polygon(cx, cy, cut_outer, cut_inner)
+    draw.polygon(star, fill=bg)
 
 
 def render_icon(px: int) -> Image.Image:
     img = Image.new("RGBA", (px, px), BG)
     draw = ImageDraw.Draw(img)
-    draw_circled_star(draw, px, FG)
+    draw_star_cut_from_circle(draw, px, FG, BG)
     return img.convert("RGB")
 
 
