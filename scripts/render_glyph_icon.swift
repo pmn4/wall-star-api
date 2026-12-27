@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-/// Rasterize ✪ (U+272A) with AppKit — matches iOS SwiftUI system font drawing.
+/// Rasterize ✪ (U+272A) at exact pixel dimensions (no Retina 2× drift).
 import AppKit
 import Foundation
 
@@ -8,7 +8,7 @@ guard CommandLine.arguments.count >= 3 else {
     exit(1)
 }
 
-let px = CGFloat(Int(CommandLine.arguments[1]) ?? 1024)
+let px = Int(CommandLine.arguments[1]) ?? 1024
 let outPath = CommandLine.arguments[2]
 let glyph = "\u{272A}"
 
@@ -25,7 +25,32 @@ let fg = NSColor(
     alpha: 1.0
 )
 
-let fontSize = px * 0.72
+guard let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: px,
+    pixelsHigh: px,
+    bitsPerSample: 8,
+    samplesPerPixel: 4,
+    hasAlpha: true,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+) else {
+    fputs("bitmap alloc failed\n", stderr)
+    exit(2)
+}
+
+rep.size = NSSize(width: px, height: px)
+
+let graphics = NSGraphicsContext(bitmapImageRep: rep)!
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = graphics
+
+bg.setFill()
+NSBezierPath(rect: NSRect(x: 0, y: 0, width: px, height: px)).fill()
+
+let fontSize = CGFloat(px) * 0.72
 let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
 let attrs: [NSAttributedString.Key: Any] = [
     .font: font,
@@ -33,29 +58,20 @@ let attrs: [NSAttributedString.Key: Any] = [
 ]
 let attributed = NSAttributedString(string: glyph, attributes: attrs)
 let textSize = attributed.size()
-
-let image = NSImage(size: NSSize(width: px, height: px))
-image.lockFocus()
-bg.setFill()
-NSBezierPath(rect: NSRect(x: 0, y: 0, width: px, height: px)).fill()
-
-let drawX = (px - textSize.width) / 2.0
-let drawY = (px - textSize.height) / 2.0
+let drawX = (CGFloat(px) - textSize.width) / 2.0
+let drawY = (CGFloat(px) - textSize.height) / 2.0
 attributed.draw(in: NSRect(x: drawX, y: drawY, width: textSize.width, height: textSize.height))
-image.unlockFocus()
 
-guard
-    let tiff = image.tiffRepresentation,
-    let rep = NSBitmapImageRep(data: tiff),
-    let png = rep.representation(using: .png, properties: [:])
-else {
+NSGraphicsContext.restoreGraphicsState()
+
+guard let png = rep.representation(using: .png, properties: [:]) else {
     fputs("failed to encode PNG\n", stderr)
-    exit(2)
+    exit(3)
 }
 
 do {
-  try png.write(to: URL(fileURLWithPath: outPath))
+    try png.write(to: URL(fileURLWithPath: outPath))
 } catch {
-  fputs("write failed: \(error)\n", stderr)
-  exit(3)
+    fputs("write failed: \(error)\n", stderr)
+    exit(4)
 }
