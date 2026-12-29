@@ -822,7 +822,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       [holderBody.player_profile_id, gameId, collidingStored],
     );
     const leaderReps = uniqueReps(`${fixtureTag()}-lead`);
-    const holderReps = uniqueReps(`${fixtureTag()}-hold`) - 1;
+    const holderReps = leaderReps - 1;
     const postLeader = await app.inject({
       method: "POST",
       url: "/v1/sets",
