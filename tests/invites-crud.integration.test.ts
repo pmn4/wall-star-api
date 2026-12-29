@@ -627,4 +627,45 @@ describe("invite list/create + privacy (integration)", () => {
       await limitedApp.close();
     }
   });
+
+  it("returns 429 when public invite retry limit is exceeded", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const res = await pool.query<{ id: string }>(
+      `SELECT id::text FROM invites WHERE UPPER(code) = 'WOLVES26' LIMIT 1`,
+    );
+    const inviteId = res.rows[0]?.id;
+    expect(inviteId).toBeTruthy();
+    process.env.ENABLE_RATE_LIMITS_IN_TEST = "1";
+    process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX = "3";
+    vi.resetModules();
+    const { buildApp: buildFresh } = await import("../src/app.js");
+    const limitedApp = await buildFresh();
+    try {
+      const ip = "203.0.113.61";
+      for (let i = 0; i < 3; i++) {
+        expect(
+          (
+            await limitedApp.inject({
+              method: "POST",
+              url: `/v1/invites/${inviteId}/retry`,
+              remoteAddress: ROUTER_ADDRESS,
+              headers: { "x-forwarded-for": ip },
+            })
+          ).statusCode,
+        ).toBe(200);
+      }
+      const limited = await limitedApp.inject({
+        method: "POST",
+        url: `/v1/invites/${inviteId}/retry`,
+        remoteAddress: ROUTER_ADDRESS,
+        headers: { "x-forwarded-for": ip },
+      });
+      expect(limited.statusCode).toBe(429);
+    } finally {
+      await limitedApp.close();
+    }
+  });
 });
