@@ -65,6 +65,12 @@ export async function buildSetUploadPayload(params: BuildParams): Promise<SetUpl
       params.setRecordId,
       params.log,
     );
+    // Idempotent replays skip other post-commit work but still backfill a missing feed row.
+    await ensureFeedEventForPostedSet(params.pool, params.playerProfileId, params.setRecordId, {
+      game_id: params.gameId,
+      rep_count: params.repCount,
+      client_set_id: params.clientSetId,
+    });
   }
 
   const personalBest = await loadPersonalBestForSet(

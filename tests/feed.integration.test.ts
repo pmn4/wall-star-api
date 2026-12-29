@@ -75,7 +75,13 @@ describe("feed events and reactions (integration)", () => {
     };
   }
 
-  async function postSet(token: string, playerId: string, clientSetId: string, totalReps: number) {
+  async function postSet(
+    token: string,
+    playerId: string,
+    clientSetId: string,
+    totalReps: number,
+    gameId: string = SEED_GAME,
+  ) {
     return app.inject({
       method: "POST",
       url: "/v1/sets",
@@ -83,11 +89,34 @@ describe("feed events and reactions (integration)", () => {
       payload: {
         client_set_id: clientSetId,
         client_player_id: playerId,
-        game_id: SEED_GAME,
+        game_id: gameId,
         total_reps: totalReps,
         duration_seconds: 30,
       },
     });
+  }
+
+  async function createFixtureGame(tag: string): Promise<string> {
+    const clientRef = `feed-game-${tag}`;
+    await getPool().query(
+      `INSERT INTO games (id, slug, title, published, client_game_id)
+       VALUES ($1::uuid, $2, $3, true, $2)`,
+      [randomUUID(), clientRef, `Feed Fixture ${tag}`],
+    );
+    return clientRef;
+  }
+
+  async function feedEventIdForClientSet(clientSetId: string): Promise<string> {
+    const pool = getPool();
+    const events = await pool.query<{ id: string }>(
+      `SELECT fe.id::text FROM feed_events fe
+       JOIN set_records sr ON sr.id = fe.set_record_id
+       WHERE sr.client_set_id = $1::uuid`,
+      [clientSetId],
+    );
+    const eventId = events.rows[0]?.id;
+    expect(eventId).toBeTruthy();
+    return eventId!;
   }
 
   async function parentForHousehold(householdId: string): Promise<string> {
@@ -159,6 +188,40 @@ describe("feed events and reactions (integration)", () => {
     expect(events.rowCount).toBe(1);
   });
 
+  it("set replay backfills a missing feed event once", async () => {
+    if (skip) return;
+    const player = await claimTeen(`Feed Backfill ${randomUUID().slice(0, 8)}`);
+    const clientSetId = randomUUID();
+    const first = await postSet(player.device_token, player.player_profile_id, clientSetId, 7);
+    expect(first.statusCode).toBe(201);
+
+    const pool = getPool();
+    await pool.query(
+      `DELETE FROM feed_events fe
+       USING set_records sr
+       WHERE fe.set_record_id = sr.id AND sr.client_set_id = $1::uuid`,
+      [clientSetId],
+    );
+    const before = await pool.query(
+      `SELECT COUNT(*)::int AS c FROM feed_events fe
+       JOIN set_records sr ON sr.id = fe.set_record_id
+       WHERE sr.client_set_id = $1::uuid`,
+      [clientSetId],
+    );
+    expect(before.rows[0]?.c).toBe(0);
+
+    const replay = await postSet(player.device_token, player.player_profile_id, clientSetId, 7);
+    expect(replay.statusCode).toBe(200);
+
+    const after = await pool.query(
+      `SELECT COUNT(*)::int AS c FROM feed_events fe
+       JOIN set_records sr ON sr.id = fe.set_record_id
+       WHERE sr.client_set_id = $1::uuid`,
+      [clientSetId],
+    );
+    expect(after.rows[0]?.c).toBe(1);
+  });
+
   it("set replay does not duplicate feed events", async () => {
     if (skip) return;
     const player = await claimTeen(`Feed Replay ${randomUUID().slice(0, 8)}`);
@@ -181,32 +244,39 @@ describe("feed events and reactions (integration)", () => {
   it("feed list is paginated and privacy-safe", async () => {
     if (skip) return;
     const tag = randomUUID().slice(0, 8);
+    const gameRef = await createFixtureGame(tag);
     const a = await claimTeen(`Feed Page A ${tag}`);
     const b = await claimTeen(`Feed Page B ${tag}`);
-    await postSet(a.device_token, a.player_profile_id, randomUUID(), 20);
-    await postSet(b.device_token, b.player_profile_id, randomUUID(), 21);
+    const setA = randomUUID();
+    const setB = randomUUID();
+    await postSet(a.device_token, a.player_profile_id, setA, 20, gameRef);
+    await postSet(b.device_token, b.player_profile_id, setB, 21, gameRef);
+    const eventA = await feedEventIdForClientSet(setA);
+    const eventB = await feedEventIdForClientSet(setB);
 
     const page0 = await app.inject({
       method: "GET",
-      url: `/v1/feed?game_id=${SEED_GAME}&limit=1&offset=0`,
+      url: `/v1/feed?game_id=${gameRef}&limit=1&offset=0`,
     });
     expect(page0.statusCode).toBe(200);
     const body0 = page0.json() as {
       pagination: { total: number; limit: number; offset: number };
-      items: unknown[];
+      items: { id: string }[];
     };
     expect(body0.pagination.limit).toBe(1);
-    expect(body0.pagination.total).toBeGreaterThanOrEqual(2);
+    expect(body0.pagination.total).toBe(2);
     expect(body0.items.length).toBe(1);
+    expect([eventA, eventB]).toContain(body0.items[0]?.id);
 
     const page1 = await app.inject({
       method: "GET",
-      url: `/v1/feed?game_id=${SEED_GAME}&limit=1&offset=1`,
+      url: `/v1/feed?game_id=${gameRef}&limit=1&offset=1`,
     });
     expect(page1.statusCode).toBe(200);
-    expect((page1.json() as { items: { id: string }[] }).items[0]?.id).not.toBe(
-      (body0.items[0] as { id: string }).id,
-    );
+    const body1 = page1.json() as { items: { id: string }[] };
+    expect(body1.items.length).toBe(1);
+    expect([eventA, eventB]).toContain(body1.items[0]?.id);
+    expect(body1.items[0]?.id).not.toBe(body0.items[0]?.id);
 
     expectNoPrivateIdentityFields(page0.json(), `Feed Page A ${tag}`);
     expectNoPrivateIdentityFields(page1.json());
@@ -330,9 +400,9 @@ describe("feed events and reactions (integration)", () => {
     const owner = await claimTeen(`Feed Owner ${randomUUID().slice(0, 8)}`);
     const r1 = await claimTeen(`Feed R1 ${randomUUID().slice(0, 8)}`);
     const r2 = await claimTeen(`Feed R2 ${randomUUID().slice(0, 8)}`);
-    await postSet(owner.device_token, owner.player_profile_id, randomUUID(), 14);
-    const list = await app.inject({ method: "GET", url: `/v1/feed?game_id=${SEED_GAME}&limit=1` });
-    const eventId = (list.json() as { items: { id: string }[] }).items[0]?.id;
+    const clientSetId = randomUUID();
+    await postSet(owner.device_token, owner.player_profile_id, clientSetId, 14);
+    const eventId = await feedEventIdForClientSet(clientSetId);
 
     const first = await app.inject({
       method: "POST",
@@ -360,8 +430,13 @@ describe("feed events and reactions (integration)", () => {
     expect(counts[TAUNT_A]).toBe(2);
     expect(counts[TAUNT_B]).toBe(1);
 
-    const feedAgain = await app.inject({ method: "GET", url: `/v1/feed?game_id=${SEED_GAME}&limit=1` });
-    const item = (feedAgain.json() as { items: { reaction_counts: Record<string, number> }[] }).items[0];
+    const feedAgain = await app.inject({
+      method: "GET",
+      url: `/v1/feed?game_id=${SEED_GAME}&limit=50`,
+    });
+    const items = (feedAgain.json() as { items: { id: string; reaction_counts: Record<string, number> }[] })
+      .items;
+    const item = items.find((row) => row.id === eventId);
     expect(item?.reaction_counts[TAUNT_A]).toBe(2);
     expectNoPrivateIdentityFields(secondKey.json());
   });

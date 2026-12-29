@@ -4,7 +4,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { getPool } from "../src/db.js";
-import { STALE_RESERVATION_MS } from "../src/middleware/idempotency.js";
+import { IN_PROGRESS_MAX_WAIT_MS, STALE_RESERVATION_MS } from "../src/middleware/idempotency.js";
 import { registerIdempotency } from "../src/middleware/idempotency.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
@@ -237,14 +237,16 @@ describe(
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    await pool.query(
-      `UPDATE idempotency_keys
-       SET response_status = 201,
-           response_body = $3::jsonb,
-           reserved_at = now() - interval '2 minutes'
-       WHERE principal_id = $1 AND idempotency_key = $2`,
-      [TEST_PRINCIPAL, key, JSON.stringify({ ok: "completed-while-waiting" })],
-    );
+    const completedBody = { ok: "completed-after-wait-timeout" };
+    const completeAfterWait = setTimeout(() => {
+      void pool.query(
+        `UPDATE idempotency_keys
+         SET response_status = 201,
+             response_body = $3::jsonb
+         WHERE principal_id = $1 AND idempotency_key = $2`,
+        [TEST_PRINCIPAL, key, JSON.stringify(completedBody)],
+      );
+    }, IN_PROGRESS_MAX_WAIT_MS + 50);
 
     mode = "ok";
     const waiter = await app.inject({
@@ -253,9 +255,11 @@ describe(
       headers: { "idempotency-key": key },
       payload: { n: 5 },
     });
+    clearTimeout(completeAfterWait);
+
     expect(waiter.statusCode).toBe(201);
     expect(waiter.headers["idempotency-replayed"]).toBe("true");
-    expect((waiter.json() as { ok: string }).ok).toBe("completed-while-waiting");
+    expect((waiter.json() as { ok: string }).ok).toBe(completedBody.ok);
 
     releaseHold?.();
     await inFlight;

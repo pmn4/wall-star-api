@@ -263,11 +263,17 @@ describe("header idempotency cache (integration)", () => {
       const eventId = await seedVisibleFeedEvent(player.player_profile_id);
       const key = idemKey();
 
+      const authHeaders = {
+        authorization: `Bearer ${player.device_token}`,
+        "idempotency-key": key,
+        "content-type": "application/json",
+      };
+
       const first = await app.inject({
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
-        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: TAUNT },
+        headers: authHeaders,
+        payload: `{"reaction_key":"${TAUNT}","_fixture":1}`,
       });
       expect(first.statusCode).toBe(201);
       const createdId = (first.json() as { id: string }).id;
@@ -275,8 +281,8 @@ describe("header idempotency cache (integration)", () => {
       const reordered = await app.inject({
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
-        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: TAUNT },
+        headers: authHeaders,
+        payload: `{"_fixture":1,"reaction_key":"${TAUNT}"}`,
       });
       expect(reordered.statusCode).toBe(201);
       expect(reordered.headers["idempotency-replayed"]).toBe("true");
