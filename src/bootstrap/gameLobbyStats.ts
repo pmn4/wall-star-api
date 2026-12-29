@@ -1,9 +1,8 @@
 import type { Pool } from "pg";
 
 import {
-  buildFallbackDisplayNameMapForGame,
-  isAllowlistedGeneratedAlias,
   isServedAsStoredGeneratedAlias,
+  resolveFallbackDisplayNameMapForGame,
 } from "../games/leaderboardAlias.js";
 import {
   ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL,
@@ -62,30 +61,6 @@ export async function loadLobbyStatsForGame(
     console.warn({ err: error, gameId }, "bootstrap: leader resolution failed; omitting current_leader");
     return { participant_count, current_leader: null };
   }
-}
-
-async function loadStoredGeneratedByGameId(
-  pool: Pool,
-  gameIds: string[],
-): Promise<Map<string, Set<string>>> {
-  if (gameIds.length === 0) {
-    return new Map();
-  }
-  const res = await pool.query<{ game_id: string; display_name: string }>(
-    `SELECT game_id::text, display_name FROM player_game_leaderboard_names
-     WHERE source = 'generated' AND game_id = ANY($1::uuid[])`,
-    [gameIds],
-  );
-  const byGame = new Map<string, Set<string>>();
-  for (const row of res.rows) {
-    if (!isAllowlistedGeneratedAlias(row.display_name)) {
-      continue;
-    }
-    const set = byGame.get(row.game_id) ?? new Set<string>();
-    set.add(row.display_name.trim());
-    byGame.set(row.game_id, set);
-  }
-  return byGame;
 }
 
 async function loadFallbackPlayerIdsByGameId(
@@ -190,18 +165,17 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
         .map((row) => row.game_id),
     ),
   ];
-  const [storedGeneratedByGameId, fallbackPlayerIdsByGameId] = await Promise.all([
-    loadStoredGeneratedByGameId(pool, fallbackLeaderGameIds),
-    loadFallbackPlayerIdsByGameId(pool, fallbackLeaderGameIds),
-  ]);
   const fallbackNameMapByGameId = new Map<string, Map<string, string>>();
-  for (const gameId of fallbackLeaderGameIds) {
-    const fallbackMap = buildFallbackDisplayNameMapForGame(
-      gameId,
-      fallbackPlayerIdsByGameId.get(gameId) ?? [],
-      storedGeneratedByGameId.get(gameId) ?? new Set(),
-    );
-    fallbackNameMapByGameId.set(gameId, fallbackMap);
+  if (fallbackLeaderGameIds.length > 0) {
+    const fallbackPlayerIdsByGameId = await loadFallbackPlayerIdsByGameId(pool, fallbackLeaderGameIds);
+    for (const gameId of fallbackLeaderGameIds) {
+      const fallbackMap = await resolveFallbackDisplayNameMapForGame(
+        pool,
+        gameId,
+        fallbackPlayerIdsByGameId.get(gameId) ?? [],
+      );
+      fallbackNameMapByGameId.set(gameId, fallbackMap);
+    }
   }
 
   for (const row of leaders.rows) {

@@ -766,7 +766,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       [holderBody.player_profile_id, gameId, collidingStored],
     );
     const leaderReps = uniqueReps(`${fixtureTag()}-lead`);
-    const holderReps = uniqueReps(`${fixtureTag()}-hold`);
+    const holderReps = uniqueReps(`${fixtureTag()}-hold`) - 1;
     const postLeader = await app.inject({
       method: "POST",
       url: "/v1/sets",
@@ -804,10 +804,12 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       method: "GET",
       url: `/v1/games/${clientRef}/leaderboard?limit=5`,
     });
-    const boardName = (
+    const entries = (
       board.json() as { entries: { best_total_reps: number; leaderboard_display_name: string }[] }
-    ).entries.find((e) => e.best_total_reps === leaderReps)?.leaderboard_display_name;
-    expect(game?.current_leader?.leaderboard_display_name).toBe(boardName);
+    ).entries;
+    expect(game?.current_leader?.rep_count).toBe(leaderReps);
+    expect(entries[0]?.best_total_reps).toBe(leaderReps);
+    expect(game?.current_leader?.leaderboard_display_name).toBe(entries[0]?.leaderboard_display_name);
     expect(game?.current_leader?.leaderboard_display_name).not.toBe(collidingStored);
   });
 
