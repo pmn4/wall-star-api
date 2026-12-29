@@ -2,9 +2,8 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 
 import { requireDevicePrincipal } from "../auth/deviceToken.js";
 import {
-  countVisibleCommunityMembers,
-  loadCommunityCurrentLeader,
-  loadVisibleCommunityMemberNames,
+  loadCommunityListCatalog,
+  loadCommunityPublicView,
 } from "../communities/communityVisibility.js";
 import { resolveCommunityRef } from "../communities/resolveCommunity.js";
 import { getPool } from "../db.js";
@@ -16,25 +15,8 @@ import {
 
 async function sendCommunityList(reply: FastifyReply): Promise<void> {
   const pool = getPool();
-  const communities = await pool.query<{ id: string; slug: string; name: string }>(
-    `SELECT id::text, slug, name FROM communities ORDER BY name`,
-  );
-  const items = await Promise.all(
-    communities.rows.map(async (row) => {
-      const [visible_member_count, current_leader] = await Promise.all([
-        countVisibleCommunityMembers(pool, row.id),
-        loadCommunityCurrentLeader(pool, row.id),
-      ]);
-      return {
-        id: row.id,
-        slug: row.slug,
-        name: row.name,
-        visible_member_count,
-        current_leader,
-      };
-    }),
-  );
-  void reply.send({ communities: items });
+  const communities = await loadCommunityListCatalog(pool);
+  void reply.send({ communities });
 }
 
 /** Public list/detail plus device-authenticated join and leave for squad memberships. */
@@ -59,11 +41,10 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
           return;
         }
         const pool = getPool();
-        const [visible_member_count, current_leader, members] = await Promise.all([
-          countVisibleCommunityMembers(pool, resolved.id),
-          loadCommunityCurrentLeader(pool, resolved.id),
-          loadVisibleCommunityMemberNames(pool, resolved.id),
-        ]);
+        const { visible_member_count, current_leader, members } = await loadCommunityPublicView(
+          pool,
+          resolved.id,
+        );
         void reply.send({
           community: {
             id: resolved.id,

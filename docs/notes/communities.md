@@ -30,3 +30,18 @@ Idempotent leave when not an active member → `200` with `"status": "not_a_memb
 ## Migrations
 
 `1735067000000_community-membership-left-at.cjs` — adds nullable `left_at` and partial index for active memberships.
+
+**Rollback warning:** running `down` on that migration drops `left_at`, so players who left appear active again. Restore from backup if production rollback is required.
+
+## Response ordering (no pagination)
+
+- `GET /v1/communities`: `communities` sorted by `name` ascending.
+- `GET /v1/communities/:communityId`: `members[]` sorted by `leaderboard_display_name` ascending; `current_leader` is best reps on squad-linked games, then earlier upload, then player id (same tie-break as leaderboards). No `limit`/`offset`; extra query params are ignored.
+
+## Errors
+
+JSON `{ "code": "<stable_code>", "message": "..." }` — `unauthorized` (401), `not_found` (404), `rate_limited` (429), `internal_error` (503). Malformed JSON on a mutating route may surface as `internal_error` (500) from the framework.
+
+## Join / leave bodies
+
+No request body; extra JSON fields are ignored. Path accepts UUID or slug.

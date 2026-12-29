@@ -1,16 +1,48 @@
 import { randomUUID } from "node:crypto";
 
-import type { Pool } from "pg";
+import type { Pool, QueryResult } from "pg";
+import type { QueryConfig, QueryArrayConfig, Submitable } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../src/app.js";
+import {
+  armTestProbeZeroCollisionForGame,
+  clearTestProbeZeroCollisionForGame,
+  deriveEphemeralLeaderboardAlias,
+} from "../src/games/leaderboardAlias.js";
 import { getPool } from "../src/db.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const WOLVES_SLUG = "wolves";
-const SEED_GAME = "game-team-wed";
-const SECRET_CLAIM_NAME = "Community Secret Claim Name";
+
+type IsolatedCommunity = {
+  communityId: string;
+  slug: string;
+  gameId: string;
+  gameClientRef: string;
+};
+
+async function createIsolatedCommunityWithGame(pool: Pool): Promise<IsolatedCommunity> {
+  const communityId = randomUUID();
+  const gameId = randomUUID();
+  const slug = `test-squad-${communityId.slice(0, 8)}`;
+  const gameClientRef = `test-game-${gameId.slice(0, 8)}`;
+  await pool.query(
+    `INSERT INTO communities (id, slug, name) VALUES ($1::uuid, $2, $3)`,
+    [communityId, slug, `Isolation Squad ${slug}`],
+  );
+  await pool.query(
+    `INSERT INTO games (id, slug, title, published, client_game_id)
+     VALUES ($1::uuid, $2, $3, true, $2)`,
+    [gameId, gameClientRef, `Isolation game ${gameClientRef}`],
+  );
+  await pool.query(
+    `INSERT INTO community_games (community_id, game_id) VALUES ($1::uuid, $2::uuid)`,
+    [communityId, gameId],
+  );
+  return { communityId, slug, gameId, gameClientRef };
+}
 
 async function enableLeaderboardForPlayer(
   pool: Pool,
@@ -59,7 +91,12 @@ describe("communities (integration)", () => {
     };
   }
 
-  async function postPublishedSet(token: string, playerId: string, reps: number): Promise<void> {
+  async function postPublishedSet(
+    token: string,
+    playerId: string,
+    gameRef: string,
+    reps: number,
+  ): Promise<void> {
     const setRes = await app.inject({
       method: "POST",
       url: "/v1/sets",
@@ -67,13 +104,34 @@ describe("communities (integration)", () => {
       payload: {
         client_set_id: randomUUID(),
         client_player_id: playerId,
-        game_id: SEED_GAME,
+        game_id: gameRef,
         total_reps: reps,
         duration_seconds: 45,
       },
     });
     expect(setRes.statusCode).toBe(201);
     expect((setRes.json() as { status: string }).status).toBe("posted");
+  }
+
+  async function countQueriesDuring(run: () => Promise<unknown>): Promise<number> {
+    const original = pool.query.bind(pool) as (
+      queryTextOrConfig: string | QueryConfig | QueryArrayConfig,
+      values?: unknown[],
+    ) => Promise<QueryResult>;
+    let count = 0;
+    (pool as Pool).query = ((
+      queryTextOrConfig: string | QueryConfig | QueryArrayConfig,
+      values?: unknown[],
+    ) => {
+      count += 1;
+      return original(queryTextOrConfig, values);
+    }) as typeof pool.query;
+    try {
+      await run();
+      return count;
+    } finally {
+      (pool as Pool).query = original as (queryText: string | Submitable) => Promise<QueryResult>;
+    }
   }
 
   it("join and leave require device auth (401)", async () => {
@@ -141,39 +199,54 @@ describe("communities (integration)", () => {
     expectNoPrivateIdentityFields(leave2.json());
   });
 
-  it("excludes opted-out and held-set players from visible counts and alias-only members", async () => {
+  it("excludes opted-out and held-set players in an isolated squad", async () => {
     if (skip) {
       return;
     }
-    const visible = await claimTeen(SECRET_CLAIM_NAME);
+    const isolated = await createIsolatedCommunityWithGame(pool);
+    const secretName = `Isolation Secret ${randomUUID().slice(0, 8)}`;
+    const visible = await claimTeen(secretName);
     await enableLeaderboardForPlayer(pool, visible.player_profile_id, visible.household_id);
     const markerReps = 62_000 + Math.floor(Math.random() * 1000);
-    await postPublishedSet(visible.device_token, visible.player_profile_id, markerReps);
+    await postPublishedSet(
+      visible.device_token,
+      visible.player_profile_id,
+      isolated.gameClientRef,
+      markerReps,
+    );
 
-    const joinVisible = await app.inject({
-      method: "POST",
-      url: `/v1/communities/${WOLVES_SLUG}/join`,
-      headers: { authorization: `Bearer ${visible.device_token}` },
-    });
-    expect(joinVisible.statusCode).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/v1/communities/${isolated.slug}/join`,
+          headers: { authorization: `Bearer ${visible.device_token}` },
+        })
+      ).statusCode,
+    ).toBe(200);
 
-    const optOut = await claimTeen("Opt Out Community Kid");
+    const optOut = await claimTeen(`Opt Out ${randomUUID().slice(0, 8)}`);
     await enableLeaderboardForPlayer(pool, optOut.player_profile_id, optOut.household_id);
-    await postPublishedSet(optOut.device_token, optOut.player_profile_id, markerReps + 1);
+    await postPublishedSet(
+      optOut.device_token,
+      optOut.player_profile_id,
+      isolated.gameClientRef,
+      markerReps + 1,
+    );
     await pool.query(
       `UPDATE parent_settings SET leaderboard_opt_in = false WHERE household_id = $1::uuid`,
       [optOut.household_id],
     );
     await app.inject({
       method: "POST",
-      url: `/v1/communities/${WOLVES_SLUG}/join`,
+      url: `/v1/communities/${isolated.slug}/join`,
       headers: { authorization: `Bearer ${optOut.device_token}` },
     });
 
     const held = await app.inject({
       method: "POST",
       url: "/v1/onboarding/claim",
-      payload: { display_name: "Held Set Community Kid", age_band: "under13" },
+      payload: { display_name: `Held Kid ${randomUUID().slice(0, 8)}`, age_band: "under13" },
     });
     expect(held.statusCode).toBe(201);
     const heldKid = held.json() as {
@@ -189,7 +262,7 @@ describe("communities (integration)", () => {
       payload: {
         client_set_id: randomUUID(),
         client_player_id: heldKid.player_profile_id,
-        game_id: SEED_GAME,
+        game_id: isolated.gameClientRef,
         total_reps: markerReps + 2,
       },
     });
@@ -197,13 +270,13 @@ describe("communities (integration)", () => {
     expect((heldSet.json() as { status: string }).status).toBe("held_for_parent");
     await app.inject({
       method: "POST",
-      url: `/v1/communities/${WOLVES_SLUG}/join`,
+      url: `/v1/communities/${isolated.slug}/join`,
       headers: { authorization: `Bearer ${heldKid.device_token}` },
     });
 
     const detail = await app.inject({
       method: "GET",
-      url: `/v1/communities/${WOLVES_SLUG}`,
+      url: `/v1/communities/${isolated.slug}`,
     });
     expect(detail.statusCode).toBe(200);
     const detailBody = detail.json() as {
@@ -213,26 +286,176 @@ describe("communities (integration)", () => {
         current_leader: { leaderboard_display_name: string; rep_count: number } | null;
       };
     };
-    expect(detailBody.community.members.some((m) => m.leaderboard_display_name === SECRET_CLAIM_NAME)).toBe(
-      false,
-    );
-    expect(detailBody.community.members.length).toBeGreaterThanOrEqual(1);
+    expect(detailBody.community.visible_member_count).toBe(1);
+    expect(detailBody.community.members).toHaveLength(1);
+    expect(detailBody.community.members.some((m) => m.leaderboard_display_name === secretName)).toBe(false);
     expect(detailBody.community.current_leader?.rep_count).toBe(markerReps);
-    expect(detailBody.community.visible_member_count).toBeGreaterThanOrEqual(1);
-    expect(detailBody.community.visible_member_count).toBe(detailBody.community.members.length);
-
-    const list = await app.inject({
-      method: "GET",
-      url: "/v1/communities",
-    });
-    expect(list.statusCode).toBe(200);
-    const wolves = (list.json() as { communities: { slug: string; visible_member_count: number }[] }).communities.find(
-      (c) => c.slug === WOLVES_SLUG,
+    expect(detailBody.community.current_leader?.leaderboard_display_name).toBe(
+      detailBody.community.members[0]!.leaderboard_display_name,
     );
-    expect(wolves?.visible_member_count).toBeGreaterThanOrEqual(1);
 
-    expectNoPrivateIdentityFields(detailBody, SECRET_CLAIM_NAME);
-    expectNoPrivateIdentityFields(list.json(), SECRET_CLAIM_NAME);
+    expectNoPrivateIdentityFields(detailBody, secretName);
+  });
+
+  it("does not replay Idempotency-Key across players or without auth", async () => {
+    if (skip) {
+      return;
+    }
+    const isolated = await createIsolatedCommunityWithGame(pool);
+    const idemKey = `idem-${randomUUID()}`;
+    const playerA = await claimTeen(`Idem A ${randomUUID().slice(0, 8)}`);
+    const playerB = await claimTeen(`Idem B ${randomUUID().slice(0, 8)}`);
+
+    const joinA = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${isolated.slug}/join`,
+      headers: {
+        authorization: `Bearer ${playerA.device_token}`,
+        "idempotency-key": idemKey,
+      },
+    });
+    expect(joinA.statusCode).toBe(200);
+    expect(joinA.headers["idempotency-replayed"]).toBeUndefined();
+
+    const noAuth = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${isolated.slug}/join`,
+      headers: { "idempotency-key": idemKey },
+    });
+    expect(noAuth.statusCode).toBe(401);
+    expect(noAuth.headers["idempotency-replayed"]).toBeUndefined();
+
+    const joinB = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${isolated.slug}/join`,
+      headers: {
+        authorization: `Bearer ${playerB.device_token}`,
+        "idempotency-key": idemKey,
+      },
+    });
+    expect(joinB.statusCode).toBe(200);
+    expect((joinB.json() as { status: string }).status).toBe("member");
+
+    const bMember = await pool.query<{ left_at: Date | null }>(
+      `SELECT left_at FROM community_memberships
+       WHERE community_id = $1::uuid AND player_profile_id = $2::uuid`,
+      [isolated.communityId, playerB.player_profile_id],
+    );
+    expect(bMember.rows[0]?.left_at).toBeNull();
+
+    await app.inject({
+      method: "POST",
+      url: `/v1/communities/${isolated.slug}/leave`,
+      headers: { authorization: `Bearer ${playerA.device_token}`, "idempotency-key": idemKey },
+    });
+    const joinAgain = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${isolated.slug}/join`,
+      headers: {
+        authorization: `Bearer ${playerA.device_token}`,
+        "idempotency-key": idemKey,
+      },
+    });
+    expect(joinAgain.statusCode).toBe(200);
+    expect((joinAgain.json() as { status: string }).status).toBe("member");
+
+    const leaveReplay = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${isolated.slug}/leave`,
+      headers: { authorization: `Bearer ${playerA.device_token}`, "idempotency-key": idemKey },
+    });
+    expect(leaveReplay.statusCode).toBe(200);
+    expect((leaveReplay.json() as { status: string }).status).toBe("left");
+  });
+
+  it("keeps leader and member fallback names consistent under probe-zero collision", async () => {
+    if (skip) {
+      return;
+    }
+    const isolated = await createIsolatedCommunityWithGame(pool);
+    const shared = "Bolt5678";
+    armTestProbeZeroCollisionForGame(isolated.gameId, shared);
+    const teenA = await claimTeen(`Collision A ${randomUUID().slice(0, 6)}`);
+    const teenB = await claimTeen(`Collision B ${randomUUID().slice(0, 6)}`);
+    const [lowerId, higherId] = [teenA.player_profile_id, teenB.player_profile_id].sort();
+    const expectedHigher = deriveEphemeralLeaderboardAlias(higherId, isolated.gameId, 1);
+
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy'), ($4::uuid, $2::uuid, $5, 'legacy')`,
+      [teenA.player_profile_id, isolated.gameId, "legacy-a", teenB.player_profile_id, "legacy-b"],
+    );
+
+    try {
+      await enableLeaderboardForPlayer(pool, teenA.player_profile_id, teenA.household_id);
+      await enableLeaderboardForPlayer(pool, teenB.player_profile_id, teenB.household_id);
+      const leaderReps = 88_000;
+      const secondReps = leaderReps - 1;
+      const leader =
+        teenA.player_profile_id === lowerId
+          ? { token: teenA.device_token, id: teenA.player_profile_id }
+          : { token: teenB.device_token, id: teenB.player_profile_id };
+      const runner =
+        teenA.player_profile_id === higherId
+          ? { token: teenA.device_token, id: teenA.player_profile_id }
+          : { token: teenB.device_token, id: teenB.player_profile_id };
+
+      await postPublishedSet(leader.token, leader.id, isolated.gameClientRef, leaderReps);
+      await postPublishedSet(runner.token, runner.id, isolated.gameClientRef, secondReps);
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${isolated.slug}/join`,
+        headers: { authorization: `Bearer ${teenA.device_token}` },
+      });
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${isolated.slug}/join`,
+        headers: { authorization: `Bearer ${teenB.device_token}` },
+      });
+
+      const detail = await app.inject({
+        method: "GET",
+        url: `/v1/communities/${isolated.slug}`,
+      });
+      expect(detail.statusCode).toBe(200);
+      const body = detail.json() as {
+        community: {
+          current_leader: { leaderboard_display_name: string; rep_count: number };
+          members: { leaderboard_display_name: string }[];
+        };
+      };
+      expect(body.community.current_leader.rep_count).toBe(leaderReps);
+      const leaderName = body.community.current_leader.leaderboard_display_name;
+      expect(body.community.members.some((m) => m.leaderboard_display_name === leaderName)).toBe(true);
+      expect(body.community.members.some((m) => m.leaderboard_display_name === expectedHigher)).toBe(true);
+      expect(new Set(body.community.members.map((m) => m.leaderboard_display_name)).size).toBe(2);
+    } finally {
+      clearTestProbeZeroCollisionForGame(isolated.gameId);
+    }
+  });
+
+  it("uses bounded query count for GET /v1/communities as rows grow", async () => {
+    if (skip) {
+      return;
+    }
+    const extraIds: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      extraIds.push((await createIsolatedCommunityWithGame(pool)).communityId);
+    }
+    const afterFour = await countQueriesDuring(async () => {
+      const res = await app.inject({ method: "GET", url: "/v1/communities" });
+      expect(res.statusCode).toBe(200);
+    });
+
+    for (let i = 0; i < 4; i++) {
+      extraIds.push((await createIsolatedCommunityWithGame(pool)).communityId);
+    }
+    const afterEight = await countQueriesDuring(async () => {
+      const res = await app.inject({ method: "GET", url: "/v1/communities" });
+      expect(res.statusCode).toBe(200);
+    });
+
+    expect(afterEight).toBe(afterFour);
   });
 
   it("rate-limits squad join when enabled in test", async () => {

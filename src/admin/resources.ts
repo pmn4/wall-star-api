@@ -310,7 +310,8 @@ export async function listCommunities(
     game_count: string;
   }>(
     `SELECT c.id::text, c.slug, c.name, c.created_at,
-            (SELECT COUNT(*)::text FROM community_memberships cm WHERE cm.community_id = c.id) AS member_count,
+            (SELECT COUNT(*)::text FROM community_memberships cm
+             WHERE cm.community_id = c.id AND cm.left_at IS NULL) AS member_count,
             (SELECT COUNT(*)::text FROM community_games cg WHERE cg.community_id = c.id) AS game_count
      FROM communities c
      ORDER BY c.name ASC
@@ -339,7 +340,8 @@ export async function getCommunityById(id: string): Promise<AdminCommunityDetail
     game_count: string;
   }>(
     `SELECT c.id::text, c.slug, c.name, c.created_at,
-            (SELECT COUNT(*)::text FROM community_memberships cm WHERE cm.community_id = c.id) AS member_count,
+            (SELECT COUNT(*)::text FROM community_memberships cm
+             WHERE cm.community_id = c.id AND cm.left_at IS NULL) AS member_count,
             (SELECT COUNT(*)::text FROM community_games cg WHERE cg.community_id = c.id) AS game_count
      FROM communities c
      WHERE c.id = $1::uuid

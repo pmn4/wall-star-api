@@ -1,4 +1,5 @@
-/* Soft-leave for squad memberships: row stays for history; active rows have left_at NULL. */
+/* Soft-leave for squad memberships: row stays for history; active rows have left_at NULL.
+   Down migration drops left_at and makes every membership appear active again (unsafe rollback). */
 
 /** @param {import('node-pg-migrate').MigrationBuilder} pgm */
 exports.up = (pgm) => {
