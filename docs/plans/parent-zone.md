@@ -1,81 +1,69 @@
 # Parent Zone API plan
 
-Plan for real parent auth and `/v1/parent/*` implementation. Sources: `migrations/1735065600000_initial-schema.cjs`, `src/routes/onboarding.ts`, `src/routes/parent.ts`, `src/routes/v1.ts`, `internal/privacy/parentRouteGuard.ts`, `docs/notes/claim-auth.md`, `ROUTES.md`. This doc does not change API contracts.
+Parent auth and `/v1/parent/*` implementation. Grounded in `migrations/1735065600000_initial-schema.cjs`, `src/routes/onboarding.ts`, `parent.ts`, `v1.ts`, `internal/privacy/parentRouteGuard.ts`, `docs/notes/claim-auth.md`, `ROUTES.md`. Docs only; no contract change.
 
 ## 1. Parent sign-in and proof of parenthood
 
-**Today:** `POST /v1/onboarding/claim` creates `households`, `player_profiles`, `parent_settings`, and for under-13 players a `parent_approval_requests` row (`request_type = 'onboarding_claim'`, `status = pending`). It does **not** insert `parent_accounts`. Parent routes expect `Bearer parent:<parent_accounts.id>`; `requireParentPrincipal` loads `household_id` from that table. Tests insert `parent_accounts` manually. `POST /v1/parent/approvals/:requestId/approve` is implemented in `parent.ts` but returns `501` outside `development`/`test`.
+Claim creates `households`, `player_profiles`, `parent_settings`, and under-13 `parent_approval_requests` (`onboarding_claim`) but **no** `parent_accounts`. Parent API uses `Bearer parent:<parent_accounts.id>` (`parentRouteGuard.ts`); approve is real in `parent.ts` but `501` unless `NODE_ENV` is `development` or `test`.
 
-**Requirement:** Replace the stub with credentials tied to the same `household_id` established at claim (or via `invites.household_id`).
+| Option | Paid? | Notes |
+|--------|-------|--------|
+| Link code on child device | No | Exchange for `parent_accounts` + hashed bearer (**proposed** `parent_credentials`, like `device_credentials`). |
+| Sign in with Apple | No/msg | `parent_accounts.apple_subject` exists; still need household bind once. |
+| Email / SMS magic link | **Yes** | `email` column exists; ESP or carrier required. |
 
-| Option | Paid provider? | Fit |
-|--------|----------------|-----|
-| Claim-time link code on child device (**recommended**) | No | Child UI shows short-lived code; parent app exchanges it for `parent_accounts` + revocable bearer (pattern: `device_credentials` token_hash, migration `1735065900000_device-credentials.cjs`). |
-| Sign in with Apple | No per message | `parent_accounts.apple_subject` + unique index exist; needs one-time household binding. |
-| Passkey / WebAuthn | No | **Proposed** credential columns on `parent_accounts`; same binding problem. |
-| Email magic link | **Yes** (email) | `parent_accounts.email` exists; needs **proposed** token store + ESP. |
-| SMS OTP | **Yes** (SMS) | Not in schema. |
+**Weakness (link code):** The code is shown on the **child’s** device. A child can enter it on a second device or browser, mint a `parent_accounts` row for their own `household_id`, and approve their own `onboarding_claim` or later flip visibility. That is not proof of parenthood; whether it satisfies verifiable parental consent is a **legal** question for Patrick, not engineering.
 
-**Recommendation:** Household link code at under-13 claim + hashed parent bearer tokens (**proposed** `parent_credentials`). Sign in with Apple as re-login follow-up. Retire production use of guessable `Bearer parent:<uuid>` after cutover.
+**Engineering default:** Link code + `parent_credentials` for binding, paired with **decision 1** mitigations before production parent zone. Deprecate guessable `Bearer parent:<uuid>` (decision 10).
 
 ## 2. Mapping to tables and routes
 
-| Feature | Table(s) | Server behavior today |
-|---------|----------|----------------------|
-| Onboarding gate | `parent_approval_requests`, `player_profiles.is_under_13` | Pending under-13 holds sets (`src/setStatus.ts`); approve flips `set_records.published_to_leaderboard`, feed, badges (`parent.ts`). |
-| Household toggles | `parent_settings` | Row inserted on claim (`leaderboard_opt_in`, `taunts_enabled`, `feed_visible_to_friends` defaults from schema). No read/write API. |
-| Leaderboard visibility | `parent_settings.leaderboard_opt_in`, `player_game_privacy.show_on_leaderboard` | Enforced in `leaderboardQuery.ts`, feed, communities (`docs/notes/games-leaderboard.md`). Privacy rows not auto-created on claim. |
-| Display name policy | `player_game_privacy.show_display_name_publicly` | Column exists; not used in leaderboard SQL yet. |
-| Public alias | `player_game_leaderboard_names` | Generated on set upload; allowlist rules in `docs/notes/games-leaderboard.md`. |
-| Friends | `friend_approvals` | Approved pairs only; no pending state, no routes. |
-| Other approvals | `parent_approval_requests` | Generic `request_type` + `payload`; only `onboarding_claim` wired. |
+| Concern | Tables | Today |
+|---------|--------|--------|
+| Onboarding gate | `parent_approval_requests`, `is_under_13` | Holds sets (`setStatus.ts`). **Approve is the only path that sets `set_records.published_to_leaderboard = true`** (`parent.ts`); it does not set `parent_settings` or `player_game_privacy`. Under decision 2A, a child can be “approved” but still invisible on leaderboard/feed until parent PATCH — iOS copy should say that. |
+| Toggles | `parent_settings` | Inserted on claim; defaults: `leaderboard_opt_in` false, `taunts_enabled` false, `feed_visible_to_friends` true. |
+| Visibility | `parent_settings`, `player_game_privacy` | Joined in `leaderboardQuery.ts`, feed, communities (`docs/notes/games-leaderboard.md`). No privacy row on claim. |
+| Aliases | `player_game_leaderboard_names` | Allowlist rules in `docs/notes/games-leaderboard.md`. |
+| Friends | `friend_approvals` | No pending queue, no routes. |
 
 | Method | Path | Status |
 |--------|------|--------|
 | POST | `/v1/onboarding/claim` | Exists |
-| POST | `/v1/parent/approvals/:requestId/approve` | Exists (env-gated) |
-| POST | `/v1/parent/approvals/:requestId/deny` | Stub |
-| GET | `/v1/parent/approvals` | Stub (+ parent guard) |
-| GET/PATCH | `/v1/parent/settings` | Stub (+ guard on GET) |
-| GET | `/v1/households/me` | Stub |
-| POST | `/v1/households` | Stub |
-| — | `/v1/parent/session` (exchange code → token) | **New** |
-| — | `/v1/parent/players/:playerId/privacy` | **New** (proposed) |
-| — | Friend / invite approvals | **New** (proposed `request_type` values + `friend_approvals`) |
+| POST | `/v1/parent/approvals/:id/approve` | Exists (env-gated) |
+| POST | `/v1/parent/approvals/:id/deny` | Stub |
+| GET | `/v1/parent/approvals` | Stub (+ guard) |
+| GET/PATCH | `/v1/parent/settings` | Stub |
+| — | `/v1/parent/session` | **New** |
+| — | Child data export/delete | **New** (proposed; no route today) |
 
-**Additive migrations later (proposed):** `parent_credentials`, `household_link_codes`, optional pending-friend queue, `audit_logs` on parent actions (table exists, unused in approve path). Per-household taunt matrix if `taunts_enabled` is too coarse vs `taunt_catalog.parent_allowlist_default`.
+**Proposed migrations:** `parent_credentials`, `household_link_codes`, `audit_logs` writes on parent actions (table exists; admin reads only).
 
-## 3. What stays on the phone
+## 3. On device vs server
 
-No video or multipart upload routes exist. `POST /v1/sets` stores counts and summary fields only (`parseSetBody.ts`, `persistSetUpload.ts` metadata).
-
-**Device-only:** workout video, raw frames, pose/keypoint streams, local replay buffers.
-
-**Server:** `rep_count`, `duration_seconds`, `uploaded_at`, `published_to_leaderboard`, `metadata` (mode, handedness reps, drops/catches, `routine_title`, etc.), `game_sessions`, badges, feed after publish. Secrets: `device_credentials.token_hash` and optional `device_install_claims.claim_secret_hash` — never plaintext tokens at rest.
+Video never uploads — no multipart media in `ROUTES.md`. `POST /v1/sets` stores reps, duration, `published_to_leaderboard`, and `metadata` counts only (`parseSetBody.ts`). **Device:** video, frames, pose streams, replay. **Server:** aggregates above, sessions, badges/feed after publish; `device_credentials.token_hash` at rest.
 
 ## 4. Decisions for Patrick
 
-1. **Default leaderboard visibility for under-13 after parent approves onboarding** — (A) Keep schema defaults: `leaderboard_opt_in` and `show_on_leaderboard` false until parent PATCH. (B) Approve sets household opt-in true only. (C) Approve sets both true. **Recommend A.**
+1. **Parent-proof strength / consent method** (mitigate link-code weakness): (a) Parent app **Sign in with Apple** plus an adult signal before sensitive actions — today the API only stores `apple_subject` (verifiable repeat login); Apple may expose age-range or Family Sharing role to the **client** per Apple’s current APIs — confirm with legal/product what counts as “adult” before relying on it. Risk: wrong if Apple signal is weak or optional. (b) **Hold period** after link: child device shows “parent linked”; approve and visibility PATCHs inactive until delay ends. Risk: child still linked fake parent but blast radius delayed. (c) **Out-of-band proof** (parent email domain, mailed code, in-person coach). Risk: cost/friction; stronger if enforced. (d) **Accept MVP risk** while decision 2 keeps all public visibility default-off and document acceptance. **Recommend (d) + 2A for first ship;** add (b) or (a) before any default-on visibility or teen-equivalent flows.
 
-2. **May aliases be free text?** — (A) Server allowlist only (`src/games/leaderboardAliasWords.ts`). (B) Parent sets validated alias. (C) Free text from child/parent as `legacy`. **Recommend A** for players; **B** if parents need readable names. Pending product call per `docs/notes/games-leaderboard.md`.
+2. **Leaderboard visibility after onboarding approve** — (A) Keep `leaderboard_opt_in` and `show_on_leaderboard` false until PATCH. (B) Household opt-in on approve. (C) Both on approve. **Recommend A** (pairs with 1d).
 
-3. **Parent auth MVP:** link-code only vs link-code + Apple in first ship? **Recommend** link-code first.
+3. **Aliases free text?** — (A) Allowlist only. (B) Parent-validated custom. (C) Child/parent `legacy` free text. **Recommend A;** B if parents need readable names (`docs/notes/games-leaderboard.md`).
 
-4. **Onboarding deny:** permanent hold vs reclaim flow? **Recommend** denied approval → `rejected` upload status until explicit approve.
+4. **Age band trust** — `is_under_13` comes from claim `age_band` (`onboarding.ts`); claiming 13+ skips `parent_approval_requests` entirely. (A) Trust client declaration. (B) Under-13 default when omitted (already true). (C) Allow parent correction later with re-gate. **Recommend B unchanged + (C)** before widening social features.
 
-5. **Multiple parents per household?** Schema allows many `parent_accounts` per `household_id`. **Recommend yes.**
+5. **Onboarding deny** — (A) Denied → uploads stay `rejected` until approve. (B) Reclaim/resubmit flow. **Recommend A.**
 
-6. **`show_display_name_publicly`:** implement when friends/feed expose more than alias, or defer? **Recommend** define before enabling friend graph.
+6. **Multiple parents per household** — **Recommend yes** (schema already allows).
 
-## 5. Suggested PR sequence
+7. **`show_display_name_publicly`** — Defer until friend graph semantics defined (**recommend defer**).
 
-1. This plan (docs only).  
-2. Link code + `parent_credentials` + `POST /v1/parent/session`; expose code on under-13 claim.  
-3. Production approve; GET approvals; POST deny.  
-4. GET/PATCH `parent_settings`; create `player_game_privacy` on demand.  
-5. Per-player privacy PATCH.  
-6. Friend/invite approvals via `parent_approval_requests` + `friend_approvals`.  
-7. Sign in with Apple (optional).  
-8. Audit log on parent mutations.
+8. **Parent recovery / unlink** — Lost parent device: (A) New link code from child app revokes old `parent_credentials`. (B) Apple-only re-auth if `apple_subject` set. Unlink: any parent in household can remove another vs all must consent. **Recommend (A)+(B);** unlink requires authenticated parent + **proposed** audit row; last parent cannot unlink without transfer.
 
-Keep PRs small; flag iOS until endpoints are stable.
+9. **Parent review / delete child data** — (A) Export JSON of server-held rows per `player_profile_id`. (B) Delete household cascade (destructive). (C) Defer to support. **Recommend (A) then (B)** with confirmation + `audit_logs`; fits COPPA ask in `README.md`.
+
+10. **Cutover** — Pending `onboarding_claim` at launch: (A) Still need real parent auth to approve. (B) One-time admin/script approve. Retire `Bearer parent:<uuid>`: set sunset date when `parent_credentials` ships; guard rejects raw UUID in production after. **Recommend (A);** publish retire date in release notes when step 2 of §5 merges.
+
+## 5. PR sequence (small PRs)
+
+1. This plan. 2. Link code + `parent_credentials` + session mint. 3. Production approve, list, deny (note: with 2A, approve ≠ public). 4. PATCH settings + privacy rows. 5. Friend approvals. 6. Apple parent login. 7. Export/delete + audit. 8. Stub auth sunset.
