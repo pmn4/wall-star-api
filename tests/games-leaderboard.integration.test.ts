@@ -8,7 +8,7 @@ import {
   aliasRevealsPlayerId,
   deriveEphemeralLeaderboardAlias,
   ensureLeaderboardAlias,
-  resolveStableEphemeralLeaderboardAlias,
+  resolveFallbackDisplayNameMapForGame,
 } from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
@@ -61,21 +61,6 @@ async function claimTeen(
   const body = res.json() as { player_profile_id: string; device_token: string; household_id: string };
   await enableLeaderboardForPlayer(pool, body.player_profile_id, body.household_id);
   return body;
-}
-
-async function loadGameStoredGeneratedNames(pool: Pool, gameId: string): Promise<Set<string>> {
-  const result = await pool.query<{ display_name: string }>(
-    `SELECT display_name FROM player_game_leaderboard_names
-     WHERE game_id = $1::uuid AND source = 'generated'`,
-    [gameId],
-  );
-  const names = new Set<string>();
-  for (const row of result.rows) {
-    if (GENERATED_LEADERBOARD_ALIAS_PATTERN.test(row.display_name.trim())) {
-      names.add(row.display_name.trim());
-    }
-  }
-  return names;
 }
 
 async function postSet(
@@ -494,12 +479,13 @@ describe("games + leaderboard (integration)", () => {
       .entries;
     const leaderEntry = entries.find((e) => e.best_total_reps === leaderReps);
     const holderEntry = entries.find((e) => e.best_total_reps === holderReps);
-    const gameStoredGenerated = await loadGameStoredGeneratedNames(pool, gameId);
+    const fallbackMap = await resolveFallbackDisplayNameMapForGame(pool, gameId, [
+      leader.player_profile_id,
+      holder.player_profile_id,
+    ]);
     expect(holderEntry?.leaderboard_display_name).toBe(collidingStored);
     expect(leaderEntry?.leaderboard_display_name).not.toBe(collidingStored);
-    expect(leaderEntry?.leaderboard_display_name).toBe(
-      resolveStableEphemeralLeaderboardAlias(leader.player_profile_id, gameId, gameStoredGenerated),
-    );
+    expect(leaderEntry?.leaderboard_display_name).toBe(fallbackMap.get(leader.player_profile_id));
     expect(new Set(entries.map((e) => e.leaderboard_display_name)).size).toBe(entries.length);
   });
 
@@ -545,10 +531,12 @@ describe("games + leaderboard (integration)", () => {
     ).entries[0]?.leaderboard_display_name;
     expect(fromFull).toBeDefined();
     expect(fromPage).toBe(fromFull);
-    const gameStoredGenerated = await loadGameStoredGeneratedNames(pool, gameId);
-    expect(fromPage).toBe(
-      resolveStableEphemeralLeaderboardAlias(legacy.player_profile_id, gameId, gameStoredGenerated),
-    );
+    const fallbackMap = await resolveFallbackDisplayNameMapForGame(pool, gameId, [
+      top.player_profile_id,
+      legacy.player_profile_id,
+      blocker.player_profile_id,
+    ]);
+    expect(fromPage).toBe(fallbackMap.get(legacy.player_profile_id));
   });
 
   it("server-generated alias is stable and does not embed player id", async () => {

@@ -9,6 +9,27 @@ type Db = Pool | PoolClient;
 /** Integration tests: simulate alias failure for these player ids only (parallel-safe). */
 export const simulateAliasFailureForPlayerIds = new Set<string>();
 
+/** Integration tests: force probe-0 alias for every player in this game (collision scenarios). */
+let testForceProbeZeroNameByGameId = new Map<string, string>();
+
+export function armTestProbeZeroCollisionForGame(gameId: string, name: string): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  testForceProbeZeroNameByGameId.set(gameId, name);
+}
+
+export function clearTestProbeZeroCollisionForGame(gameId?: string): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  if (gameId) {
+    testForceProbeZeroNameByGameId.delete(gameId);
+    return;
+  }
+  testForceProbeZeroNameByGameId = new Map();
+}
+
 export type LeaderboardAliasSource = "generated" | "legacy";
 
 function pickRandomGeneratedAlias(): string {
@@ -41,6 +62,12 @@ export function deriveEphemeralLeaderboardAlias(
   gameId: string,
   disambiguator = 0,
 ): string {
+  if (process.env.NODE_ENV === "test" && disambiguator === 0) {
+    const forced = testForceProbeZeroNameByGameId.get(gameId);
+    if (forced) {
+      return forced;
+    }
+  }
   const digest = createHash("sha256")
     .update(`${playerProfileId}:${gameId}:${disambiguator}`)
     .digest();
@@ -50,66 +77,146 @@ export function deriveEphemeralLeaderboardAlias(
   return `${word}${suffix}`;
 }
 
-type LeaderboardAliasRowInput = {
+export type LeaderboardAliasRowInput = {
   playerProfileId: string;
   storedName: string | null | undefined;
   source: LeaderboardAliasSource | string | null | undefined;
 };
 
-/** Stable fallback for one player; bumps disambiguator only against game-wide stored generated names. */
-export function resolveStableEphemeralLeaderboardAlias(
-  playerProfileId: string,
+export function isServedAsStoredGeneratedAlias(row: LeaderboardAliasRowInput): boolean {
+  return (
+    row.source === "generated" &&
+    !!row.storedName &&
+    isAllowlistedGeneratedAlias(row.storedName)
+  );
+}
+
+/** Deterministic fallback names for a game (player id order tie-break), given known stored generated hits. */
+export function buildFallbackDisplayNameMapForGame(
   gameId: string,
-  gameStoredGenerated: ReadonlySet<string>,
-): string {
-  for (let attempt = 0; attempt < 256; attempt++) {
-    const name = deriveEphemeralLeaderboardAlias(playerProfileId, gameId, attempt);
-    if (!gameStoredGenerated.has(name)) {
-      return name;
+  fallbackPlayerIds: string[],
+  knownStoredGenerated: ReadonlySet<string>,
+): Map<string, string> {
+  const sorted = [...fallbackPlayerIds].sort();
+  const taken = new Set(knownStoredGenerated);
+  const assigned = new Map<string, string>();
+  for (const playerId of sorted) {
+    let found = false;
+    for (let attempt = 0; attempt < 256; attempt++) {
+      const name = deriveEphemeralLeaderboardAlias(playerId, gameId, attempt);
+      if (!taken.has(name)) {
+        assigned.set(playerId, name);
+        taken.add(name);
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      throw new Error("Failed to derive stable ephemeral leaderboard alias");
     }
   }
-  throw new Error("Failed to derive stable ephemeral leaderboard alias");
+  return assigned;
+}
+
+export async function fetchStoredGeneratedAmongCandidates(
+  db: Db,
+  gameId: string,
+  candidateNames: string[],
+): Promise<Set<string>> {
+  if (candidateNames.length === 0) {
+    return new Set();
+  }
+  const res = await db.query<{ display_name: string }>(
+    `SELECT display_name FROM player_game_leaderboard_names
+     WHERE game_id = $1::uuid AND source = 'generated' AND display_name = ANY($2::text[])`,
+    [gameId, candidateNames],
+  );
+  const hits = new Set<string>();
+  for (const row of res.rows) {
+    if (isAllowlistedGeneratedAlias(row.display_name)) {
+      hits.add(row.display_name.trim());
+    }
+  }
+  return hits;
+}
+
+/** Probe stored aliases only for candidate fallback names; assigns with global player-id ordering. */
+export async function resolveFallbackDisplayNameMapForGame(
+  db: Db,
+  gameId: string,
+  fallbackPlayerIds: string[],
+): Promise<Map<string, string>> {
+  const sorted = [...fallbackPlayerIds].sort();
+  const storedHits = new Set<string>();
+  const assigned = new Map<string, string>();
+
+  while (assigned.size < sorted.length) {
+    const sizeBefore = assigned.size;
+    const probeCandidates: string[] = [];
+    for (const playerId of sorted) {
+      if (assigned.has(playerId)) {
+        continue;
+      }
+      for (let attempt = 0; attempt < 256; attempt++) {
+        const name = deriveEphemeralLeaderboardAlias(playerId, gameId, attempt);
+        if (storedHits.has(name) || [...assigned.values()].includes(name)) {
+          continue;
+        }
+        probeCandidates.push(name);
+        break;
+      }
+    }
+    const newlyStored = await fetchStoredGeneratedAmongCandidates(db, gameId, probeCandidates);
+    for (const name of newlyStored) {
+      storedHits.add(name);
+    }
+
+    for (const playerId of sorted) {
+      if (assigned.has(playerId)) {
+        continue;
+      }
+      for (let attempt = 0; attempt < 256; attempt++) {
+        const name = deriveEphemeralLeaderboardAlias(playerId, gameId, attempt);
+        if (storedHits.has(name) || [...assigned.values()].includes(name)) {
+          continue;
+        }
+        assigned.set(playerId, name);
+        break;
+      }
+    }
+
+    if (assigned.size === sizeBefore) {
+      throw new Error("Failed to assign fallback leaderboard aliases for game");
+    }
+  }
+
+  return assigned;
 }
 
 /** Ephemeral fallbacks are unique within one leaderboard response (same game). */
 export function resolveUniqueLeaderboardDisplayNames(
-  gameId: string,
   rows: LeaderboardAliasRowInput[],
-  gameStoredGenerated: ReadonlySet<string>,
+  fallbackDisplayNameByPlayerId: ReadonlyMap<string, string>,
 ): string[] {
   const usedInResponse = new Set<string>();
 
   for (const row of rows) {
-    if (
-      row.source === "generated" &&
-      row.storedName &&
-      isAllowlistedGeneratedAlias(row.storedName)
-    ) {
-      usedInResponse.add(row.storedName.trim());
+    if (isServedAsStoredGeneratedAlias(row)) {
+      usedInResponse.add(row.storedName!.trim());
     }
   }
 
   return rows.map((row) => {
-    if (
-      row.source === "generated" &&
-      row.storedName &&
-      isAllowlistedGeneratedAlias(row.storedName)
-    ) {
-      return row.storedName.trim();
+    if (isServedAsStoredGeneratedAlias(row)) {
+      return row.storedName!.trim();
     }
 
-    let attempt = 0;
-    for (; attempt < 256; attempt++) {
-      const candidate = deriveEphemeralLeaderboardAlias(row.playerProfileId, gameId, attempt);
-      if (gameStoredGenerated.has(candidate)) {
-        continue;
-      }
-      if (!usedInResponse.has(candidate)) {
-        usedInResponse.add(candidate);
-        return candidate;
-      }
+    const name = fallbackDisplayNameByPlayerId.get(row.playerProfileId);
+    if (!name || usedInResponse.has(name)) {
+      throw new Error("Failed to derive unique ephemeral leaderboard alias for response");
     }
-    throw new Error("Failed to derive unique ephemeral leaderboard alias for response");
+    usedInResponse.add(name);
+    return name;
   });
 }
 

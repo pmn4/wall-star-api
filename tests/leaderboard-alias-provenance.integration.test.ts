@@ -5,6 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
 import {
+  armTestProbeZeroCollisionForGame,
+  buildFallbackDisplayNameMapForGame,
+  clearTestProbeZeroCollisionForGame,
   deriveEphemeralLeaderboardAlias,
   isAllowlistedGeneratedAlias,
   resolveUniqueLeaderboardDisplayNames,
@@ -124,14 +127,38 @@ describe("leaderboard alias provenance (integration)", () => {
       storedName: null,
       source: "legacy" as const,
     }));
-    const emptyStored = new Set<string>();
-    const firstPass = resolveUniqueLeaderboardDisplayNames(gameId, rows, emptyStored);
-    const secondPass = resolveUniqueLeaderboardDisplayNames(gameId, rows, emptyStored);
+    const fallbackMap = buildFallbackDisplayNameMapForGame(
+      gameId,
+      players,
+      new Set<string>(),
+    );
+    const firstPass = resolveUniqueLeaderboardDisplayNames(rows, fallbackMap);
+    const secondPass = resolveUniqueLeaderboardDisplayNames(rows, fallbackMap);
     players.forEach((playerProfileId, index) => {
       expect(firstPass[index]).toBe(deriveEphemeralLeaderboardAlias(playerProfileId, gameId));
     });
     expect(new Set(firstPass).size).toBe(players.length);
     expect(secondPass).toEqual(firstPass);
+  });
+
+  it("assigns colliding fallback players in player id order deterministically", () => {
+    const gameId = randomUUID();
+    const first = "00000000-0000-4000-8000-000000000001";
+    const second = "00000000-0000-4000-8000-000000000002";
+    const shared = "Bolt1234";
+    armTestProbeZeroCollisionForGame(gameId, shared);
+    try {
+      const ordered = buildFallbackDisplayNameMapForGame(gameId, [first, second], new Set());
+      const shuffled = buildFallbackDisplayNameMapForGame(gameId, [second, first], new Set());
+      const repeat = buildFallbackDisplayNameMapForGame(gameId, [first, second], new Set());
+      expect(ordered.get(first)).toBe(shared);
+      expect(ordered.get(second)).not.toBe(shared);
+      expect(shuffled.get(first)).toBe(ordered.get(first));
+      expect(shuffled.get(second)).toBe(ordered.get(second));
+      expect(repeat).toEqual(ordered);
+    } finally {
+      clearTestProbeZeroCollisionForGame(gameId);
+    }
   });
 
   it("regex-shaped legacy name Emma2014 is not served when source is legacy", async () => {
