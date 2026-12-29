@@ -1,8 +1,9 @@
 import type { Pool } from "pg";
 
 import {
+  buildFallbackDisplayNameMapForGame,
+  fetchAllStoredGeneratedNamesForGames,
   isServedAsStoredGeneratedAlias,
-  resolveFallbackDisplayNameMapsForGames,
 } from "../games/leaderboardAlias.js";
 import {
   ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL,
@@ -165,10 +166,30 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
         .map((row) => row.game_id),
     ),
   ];
-  let fallbackNameMapByGameId = new Map<string, Map<string, string>>();
+  const fallbackNameMapByGameId = new Map<string, Map<string, string>>();
   if (fallbackLeaderGameIds.length > 0) {
     const fallbackPlayerIdsByGameId = await loadFallbackPlayerIdsByGameId(pool, fallbackLeaderGameIds);
-    fallbackNameMapByGameId = await resolveFallbackDisplayNameMapsForGames(pool, fallbackPlayerIdsByGameId);
+    const storedByGame = await fetchAllStoredGeneratedNamesForGames(pool, [...fallbackPlayerIdsByGameId.keys()]);
+    for (const [gameId, playerIds] of fallbackPlayerIdsByGameId) {
+      try {
+        if (simulateLeaderFallbackFailureForGameIds.has(gameId)) {
+          throw new Error("simulated leader fallback resolution failure");
+        }
+        fallbackNameMapByGameId.set(
+          gameId,
+          buildFallbackDisplayNameMapForGame(
+            gameId,
+            playerIds,
+            storedByGame.get(gameId) ?? new Set(),
+          ),
+        );
+      } catch (error) {
+        console.warn(
+          { err: error, gameId },
+          "bootstrap: leader fallback resolution failed; omitting current_leader",
+        );
+      }
+    }
   }
 
   for (const row of leaders.rows) {
@@ -216,6 +237,25 @@ let lobbyStatsLoadInFlight: Promise<Map<string, GameLobbyStats>> | null = null;
 let lobbyCacheWriteHold: Promise<void> | null = null;
 let releaseLobbyCacheWriteHold: (() => void) | null = null;
 let simulateLobbyBatchLoadFailureForTests = false;
+let simulateLeaderFallbackFailureForGameIds = new Set<string>();
+
+export function armLeaderFallbackFailureForTests(gameId: string): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  simulateLeaderFallbackFailureForGameIds.add(gameId);
+}
+
+export function clearLeaderFallbackFailureForTests(gameId?: string): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  if (gameId) {
+    simulateLeaderFallbackFailureForGameIds.delete(gameId);
+    return;
+  }
+  simulateLeaderFallbackFailureForGameIds = new Set();
+}
 
 export function armLobbyCacheWriteHoldForTests(): void {
   if (process.env.NODE_ENV !== "test") {

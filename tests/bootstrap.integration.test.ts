@@ -5,8 +5,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { buildApp } from "../src/app.js";
 import {
+  armLeaderFallbackFailureForTests,
   armLobbyBatchLoadFailureForTests,
   armLobbyCacheWriteHoldForTests,
+  clearLeaderFallbackFailureForTests,
   clearLobbyBatchLoadFailureForTests,
   clearLobbyStatsCache,
   loadLobbyStatsByGameId,
@@ -686,6 +688,60 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     const queriesFew = await countQueriesForLobbyLoad(baselineGames);
     const queriesMany = await countQueriesForLobbyLoad(manyGames);
     expect(queriesMany).toBe(queriesFew);
+  });
+
+  it("returns 200 when fallback resolution fails for one game and omits that leader", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const teen = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: `Fallback fail ${fixtureTag()}`, age_band: "teen" },
+    });
+    const body = teen.json() as { player_profile_id: string; device_token: string; household_id: string };
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+      [body.household_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true) ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [body.player_profile_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [body.player_profile_id, gameId, `Legacy fail ${fixtureTag()}`],
+    );
+    const reps = uniqueReps(`${fixtureTag()}-legacy-lead`);
+    const setRes = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${body.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: body.player_profile_id,
+        game_id: clientRef,
+        total_reps: reps,
+        duration_seconds: 60,
+      },
+    });
+    expect(setRes.statusCode).toBe(201);
+    try {
+      clearLobbyStatsCache();
+      armLeaderFallbackFailureForTests(gameId);
+      const boot = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+      expect(boot.statusCode).toBe(200);
+      const game = (
+        boot.json() as { catalog: { games: BootstrapGame[] } }
+      ).catalog.games.find((g) => g.client_game_id === clientRef);
+      expect(game?.current_leader).toBeNull();
+    } finally {
+      clearLeaderFallbackFailureForTests(gameId);
+      clearLobbyStatsCache();
+    }
   });
 
   it("returns 503 when lobby batch load fails without an unhandled rejection, then recovers", async () => {
