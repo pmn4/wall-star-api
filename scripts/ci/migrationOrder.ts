@@ -18,7 +18,9 @@ export function parseMigrationTimestamp(pathOrName: string): number | null {
 export type MigrationOrderIssue =
   | { kind: "invalid_name"; file: string }
   | { kind: "duplicate"; timestamp: number; files: string[] }
-  | { kind: "out_of_order"; file: string; timestamp: number; baseNewest: number };
+  | { kind: "out_of_order"; file: string; timestamp: number; baseNewest: number }
+  | { kind: "removed"; file: string }
+  | { kind: "modified"; file: string };
 
 function newestTimestamp(filenames: string[]): number | null {
   let newest: number | null = null;
@@ -54,6 +56,47 @@ export function findDuplicateTimestamps(filenames: string[]): Map<number, string
     }
   }
   return dupes;
+}
+
+/** Files present on HEAD but not on the base ref tip. */
+export function listAddedMigrationFilenames(
+  baseFilenames: string[],
+  headFilenames: string[],
+): string[] {
+  const baseSet = new Set(baseFilenames.map(migrationBasename));
+  return headFilenames
+    .map(migrationBasename)
+    .filter((f) => !baseSet.has(f));
+}
+
+/**
+ * Ensures every migration on the base ref tip still exists on HEAD with identical content.
+ */
+export function analyzeMigrationImmutability(
+  baseFilenames: string[],
+  headFilenames: string[],
+  baseContentByFile: ReadonlyMap<string, string>,
+  headContentByFile: ReadonlyMap<string, string>,
+): MigrationOrderIssue[] {
+  const issues: MigrationOrderIssue[] = [];
+  const headSet = new Set(headFilenames.map(migrationBasename));
+
+  for (const file of baseFilenames.map(migrationBasename)) {
+    if (!headSet.has(file)) {
+      issues.push({ kind: "removed", file });
+      continue;
+    }
+    const baseBody = baseContentByFile.get(file);
+    const headBody = headContentByFile.get(file);
+    if (baseBody === undefined || headBody === undefined) {
+      continue;
+    }
+    if (baseBody !== headBody) {
+      issues.push({ kind: "modified", file });
+    }
+  }
+
+  return issues;
 }
 
 /**
@@ -114,6 +157,16 @@ export function formatMigrationOrderIssues(issues: MigrationOrderIssue[]): strin
         lines.push(
           `Migration ${issue.file} timestamp ${issue.timestamp} is not greater than newest on base (${issue.baseNewest}). ` +
             "New migrations must use a timestamp later than every migration already on the PR base branch.",
+        );
+        break;
+      case "removed":
+        lines.push(
+          `Migration ${issue.file} was removed or renamed on the branch. Merged migration filenames are immutable.`,
+        );
+        break;
+      case "modified":
+        lines.push(
+          `Migration ${issue.file} was modified on the branch. Merged migration file contents are immutable.`,
         );
         break;
       default: {

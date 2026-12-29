@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  analyzeMigrationImmutability,
   analyzeMigrationOrder,
   findDuplicateTimestamps,
+  listAddedMigrationFilenames,
   parseMigrationTimestamp,
 } from "../scripts/ci/migrationOrder.js";
 
@@ -66,8 +68,7 @@ describe("analyzeMigrationOrder", () => {
       "1735067200000_example-on-main.cjs",
       shared,
     ];
-    const baseSet = new Set(baseAndHead);
-    const added = baseAndHead.filter((f) => !baseSet.has(f));
+    const added = listAddedMigrationFilenames(baseAndHead, baseAndHead);
     expect(added).toEqual([]);
     expect(analyzeMigrationOrder(baseAndHead, added, baseAndHead)).toEqual([]);
   });
@@ -87,5 +88,47 @@ describe("analyzeMigrationOrder", () => {
     expect(analyzeMigrationOrder(ON_MAIN, added, head).some((i) => i.kind === "duplicate")).toBe(
       true,
     );
+  });
+});
+
+describe("analyzeMigrationImmutability", () => {
+  const baseFiles = [
+    "1735067200000_kept.cjs",
+    "1735067300000_other.cjs",
+  ];
+  const contents = new Map([
+    ["1735067200000_kept.cjs", "exports.up = () => {};"],
+    ["1735067300000_other.cjs", "exports.up = () => {};"],
+  ]);
+
+  it("fails when a base migration is deleted", () => {
+    const headFiles = ["1735067300000_other.cjs"];
+    const issues = analyzeMigrationImmutability(
+      baseFiles,
+      headFiles,
+      contents,
+      new Map([["1735067300000_other.cjs", contents.get("1735067300000_other.cjs")!]]),
+    );
+    expect(issues).toEqual([{ kind: "removed", file: "1735067200000_kept.cjs" }]);
+  });
+
+  it("fails when a base migration is renamed", () => {
+    const headFiles = [
+      "1735067200000_renamed-later.cjs",
+      "1735067300000_other.cjs",
+    ];
+    const headContents = new Map([
+      ["1735067200000_renamed-later.cjs", contents.get("1735067200000_kept.cjs")!],
+      ["1735067300000_other.cjs", contents.get("1735067300000_other.cjs")!],
+    ]);
+    const issues = analyzeMigrationImmutability(baseFiles, headFiles, contents, headContents);
+    expect(issues).toEqual([{ kind: "removed", file: "1735067200000_kept.cjs" }]);
+  });
+
+  it("fails when a base migration file content changes", () => {
+    const headContents = new Map(contents);
+    headContents.set("1735067200000_kept.cjs", "exports.up = () => { throw new Error(); };");
+    const issues = analyzeMigrationImmutability(baseFiles, baseFiles, contents, headContents);
+    expect(issues).toEqual([{ kind: "modified", file: "1735067200000_kept.cjs" }]);
   });
 });

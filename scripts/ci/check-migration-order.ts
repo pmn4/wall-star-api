@@ -5,8 +5,10 @@
 import { execFileSync } from "node:child_process";
 
 import {
+  analyzeMigrationImmutability,
   analyzeMigrationOrder,
   formatMigrationOrderIssues,
+  listAddedMigrationFilenames,
   migrationBasename,
 } from "./migrationOrder.js";
 
@@ -49,6 +51,27 @@ function listMigrationFiles(ref: string): string[] {
   }
 }
 
+function migrationFileContent(ref: string, basename: string): string | null {
+  try {
+    return execFileSync("git", ["show", `${ref}:migrations/${basename}`], {
+      encoding: "utf8",
+    });
+  } catch {
+    return null;
+  }
+}
+
+function migrationContentMap(ref: string, basenames: string[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const file of basenames) {
+    const body = migrationFileContent(ref, file);
+    if (body !== null) {
+      map.set(file, body);
+    }
+  }
+  return map;
+}
+
 function main(): void {
   const { base, noFail } = parseArgs(process.argv.slice(2));
 
@@ -56,10 +79,17 @@ function main(): void {
 
   const baseFiles = listMigrationFiles(base);
   const headFiles = listMigrationFiles("HEAD");
-  const baseSet = new Set(baseFiles);
-  const added = headFiles.filter((f) => !baseSet.has(f));
+  const added = listAddedMigrationFilenames(baseFiles, headFiles);
 
-  const issues = analyzeMigrationOrder(baseFiles, added, headFiles);
+  const issues = [
+    ...analyzeMigrationImmutability(
+      baseFiles,
+      headFiles,
+      migrationContentMap(base, baseFiles),
+      migrationContentMap("HEAD", headFiles),
+    ),
+    ...analyzeMigrationOrder(baseFiles, added, headFiles),
+  ];
 
   if (added.length > 0) {
     console.log(`Migration order check (base ${base}): ${added.length} new file(s)`);
