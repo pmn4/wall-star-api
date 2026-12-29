@@ -37,7 +37,10 @@ export async function requireParentPrincipal(
     throw new ApiError(ApiErrorCode.unauthorized, "Parent token required", 401);
   }
 
-  const parentAccountId = parentMatch[1];
+  const parentAccountId = parseUuid(parentMatch[1]);
+  if (!parentAccountId) {
+    throw new ApiError(ApiErrorCode.unauthorized, "Unknown parent account", 401);
+  }
   const pool = getPool();
   const result = await pool.query<{ household_id: string }>(
     `SELECT household_id::text FROM parent_accounts WHERE id = $1::uuid LIMIT 1`,

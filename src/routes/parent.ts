@@ -4,13 +4,18 @@ import {
   parseApprovalRequestId,
   requireParentPrincipal,
 } from "../../internal/privacy/parentRouteGuard.js";
-import { config } from "../config.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 
+/** Stub parent approve only in dev/test; unset NODE_ENV is treated as disabled (fail closed). */
+function isStubParentApproveEnabled(): boolean {
+  const env = process.env.NODE_ENV?.trim().toLowerCase();
+  return env === "development" || env === "test";
+}
+
 export async function registerParentRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/parent/approvals/:requestId/approve", async (request, reply) => {
-    if (config.nodeEnv === "production") {
+    if (!isStubParentApproveEnabled()) {
       void reply
         .status(501)
         .send(errorBody(ApiErrorCode.notImplemented, "Parent approval not available in production"));

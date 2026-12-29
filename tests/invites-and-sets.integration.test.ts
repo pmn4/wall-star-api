@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
@@ -59,7 +61,7 @@ describe("invite + set routes (integration)", () => {
     expect(claim.statusCode).toBe(201);
     const claimed = claim.json() as { player_profile_id: string; device_token: string };
 
-    const clientSetId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const clientSetId = randomUUID();
     const payload = {
       client_set_id: clientSetId,
       client_player_id: claimed.player_profile_id,

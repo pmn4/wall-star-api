@@ -24,7 +24,7 @@ Header: `Authorization: Bearer <device_token>` (value from claim).
 
 ## Parent approve (`POST /v1/parent/approvals/:requestId/approve`)
 
-Auth: `Authorization: Bearer parent:<parent_accounts.id>` (stub until Sign in with Apple). **Disabled in production** (`501`) until real parent auth ships.
+Auth: `Authorization: Bearer parent:<parent_accounts.id>` (stub until Sign in with Apple). **Enabled only when `NODE_ENV` is `development` or `test`**; otherwise `501` (unset NODE_ENV counts as disabled).
 
 - Unknown or forged `parent:` ids (e.g. the child’s `household_id`) → **401**.
 - Device token (`Bearer wst_…`) on parent routes → **403**.
