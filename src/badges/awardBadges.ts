@@ -9,7 +9,7 @@ type DbExecutor = Pool | PoolClient;
 type PostedSetRow = {
   id: string;
   rep_count: number;
-  duration_seconds: number;
+  duration_seconds: number | null;
   game_id: string;
   published_to_leaderboard: boolean;
   metadata: { duration_client_provided?: boolean };
@@ -89,7 +89,9 @@ export async function awardBadgesForPostedSet(
     }
 
     const durationCountedForSixtyClub =
-      setRow.metadata?.duration_client_provided === true && setRow.duration_seconds >= 60;
+      setRow.metadata?.duration_client_provided === true &&
+      setRow.duration_seconds != null &&
+      setRow.duration_seconds >= 60;
     if (
       durationCountedForSixtyClub &&
       (await gameLinksBadge(executor, setRow.game_id, BADGE_SIXTY_SECOND))

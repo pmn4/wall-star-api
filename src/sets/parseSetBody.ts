@@ -16,7 +16,7 @@ export type ParsedSetBody = {
   fakes: number | undefined;
   catches: number | undefined;
   drops: number | undefined;
-  durationSeconds: number;
+  durationSeconds: number | null;
   durationClientProvided: boolean;
   routineTitle: string | undefined;
 };
@@ -51,9 +51,9 @@ function parseNonNegativeInt(
   return value;
 }
 
-function parseDurationSeconds(value: unknown): { seconds: number; provided: boolean } {
+function parseDurationSeconds(value: unknown): { seconds: number | null; provided: boolean } {
   if (value === undefined || value === null) {
-    return { seconds: 60, provided: false };
+    return { seconds: null, provided: false };
   }
   const seconds = parseNonNegativeInt(value, "duration_seconds", {
     required: true,

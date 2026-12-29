@@ -58,7 +58,7 @@ export type AdminSetSummary = {
   clientSetId: string;
   uploadedAt: string;
   repCount: number;
-  durationSeconds: number;
+  durationSeconds: number | null;
   publishedToLeaderboard: boolean;
   gameId: string;
   gameTitle: string;
@@ -506,7 +506,7 @@ export async function listSets(
     client_set_id: string;
     uploaded_at: Date;
     rep_count: number;
-    duration_seconds: number;
+    duration_seconds: number | null;
     published_to_leaderboard: boolean;
     game_id: string;
     game_title: string;
@@ -548,7 +548,7 @@ export async function getSetById(id: string): Promise<AdminSetDetail | null> {
     client_set_id: string;
     uploaded_at: Date;
     rep_count: number;
-    duration_seconds: number;
+    duration_seconds: number | null;
     published_to_leaderboard: boolean;
     game_id: string;
     game_title: string;

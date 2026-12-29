@@ -39,7 +39,7 @@ Example: sets on Mon, Tue, Wed → `3`. No set Thu; set Fri → `1`. Two sets sa
 
 | Field | Rule |
 |-------|------|
-| `duration_seconds` | Optional; when provided must be an integer **1–86_400** (seconds per day). Omission still defaults stored duration to `60` without counting toward the 60s badge unless explicitly sent. |
+| `duration_seconds` | Optional; when provided must be an integer **1–86_400** (seconds per day). Omission stores `NULL` (no server default) and does not count toward duration-based badges. |
 | `total_reps` | Non-negative integer up to `2_147_483_647` (int4 column max). |
 
 ## Leaderboard alias on upload

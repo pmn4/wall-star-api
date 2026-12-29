@@ -336,24 +336,34 @@ describe("player badges (integration)", () => {
     }
   });
 
-  it("omitted duration_seconds does not award badge_sixty_second_club", async () => {
+  it("omitted duration_seconds stores null and does not award badge_sixty_second_club", async () => {
     if (skip) {
       return;
     }
     const player = await claimTeen("Badge Duration Default");
+    const clientSetId = randomUUID();
     const setRes = await app.inject({
       method: "POST",
       url: "/v1/sets",
       headers: { authorization: `Bearer ${player.device_token}` },
       payload: {
-        client_set_id: randomUUID(),
+        client_set_id: clientSetId,
         client_player_id: player.player_profile_id,
         game_id: SEED_GAME,
         total_reps: 5,
       },
     });
+    expect(setRes.statusCode).toBe(201);
     const ids = (setRes.json() as { new_badges: { id: string }[] }).new_badges.map((b) => b.id);
     expect(ids).not.toContain("badge_sixty_second_club");
+
+    const pool = getPool();
+    const row = await pool.query<{ duration_seconds: number | null; metadata: { duration_client_provided?: boolean } }>(
+      `SELECT duration_seconds, metadata FROM set_records WHERE client_set_id = $1::uuid`,
+      [clientSetId],
+    );
+    expect(row.rows[0]?.duration_seconds).toBeNull();
+    expect(row.rows[0]?.metadata?.duration_client_provided).toBe(false);
   });
 
   it("badge award failure does not fail set upload; replay recovers badges", async () => {
