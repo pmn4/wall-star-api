@@ -15,6 +15,9 @@ type PostedSetRow = {
   metadata: { duration_client_provided?: boolean };
 };
 
+/** Integration tests: simulate badge insert failure for these player ids only (parallel-safe). */
+export const simulateBadgeAwardFailureForPlayerIds = new Set<string>();
+
 const BADGE_FIRST_SET = "badge_first_set";
 const BADGE_SIXTY_SECOND = "badge_sixty_second_club";
 const BADGE_REP_25 = "badge_rep_25";
@@ -68,6 +71,12 @@ export async function awardBadgesForPostedSet(
   log?: FastifyBaseLogger,
 ): Promise<EarnedBadgePayload[]> {
   try {
+    if (
+      process.env.NODE_ENV === "test" &&
+      simulateBadgeAwardFailureForPlayerIds.has(playerProfileId.toLowerCase())
+    ) {
+      throw new Error("simulated badge award failure");
+    }
     const setRow = await loadPostedSet(executor, setRecordId);
     if (!setRow?.published_to_leaderboard) {
       return [];

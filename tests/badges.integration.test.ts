@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { simulateBadgeAwardFailureForPlayerIds } from "../src/badges/awardBadges.js";
 import { buildApp } from "../src/app.js";
 import { getPool } from "../src/db.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
@@ -368,14 +369,14 @@ describe("player badges (integration)", () => {
       game_id: SEED_GAME,
       total_reps: 6,
     };
-    const pool = getPool();
-    await pool.query(`ALTER TABLE player_badges RENAME TO player_badges_off`);
+    const playerKey = player.player_profile_id.toLowerCase();
+    simulateBadgeAwardFailureForPlayerIds.add(playerKey);
     try {
       const broken = await app.inject({ method: "POST", url: "/v1/sets", headers: auth, payload });
       expect(broken.statusCode).toBe(201);
       expect((broken.json() as { new_badges: unknown[] }).new_badges).toEqual([]);
     } finally {
-      await pool.query(`ALTER TABLE player_badges_off RENAME TO player_badges`);
+      simulateBadgeAwardFailureForPlayerIds.delete(playerKey);
     }
     const nextPost = await app.inject({
       method: "POST",
