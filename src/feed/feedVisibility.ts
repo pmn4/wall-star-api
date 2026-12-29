@@ -1,7 +1,10 @@
 import type { Pool } from "pg";
 
+import { playerPassesPublishGateSql } from "../../internal/privacy/canPublishForPlayer.js";
+
 /** SQL fragment: feed_events joined to posted sets with leaderboard privacy eligibility. */
-export const PUBLIC_FEED_EVENT_FROM_SQL = `
+export function publicFeedEventFromSql(): string {
+  return `
   FROM feed_events fe
   JOIN set_records sr ON sr.id = fe.set_record_id
   JOIN game_sessions gs ON gs.id = sr.game_session_id
@@ -13,11 +16,12 @@ export const PUBLIC_FEED_EVENT_FROM_SQL = `
     AND sr.published_to_leaderboard = true
     AND ps.leaderboard_opt_in = true
     AND COALESCE(pgp.show_on_leaderboard, false) = true
-`;
+    AND ${playerPassesPublishGateSql()}`;
+}
 
 export async function isFeedEventPubliclyVisible(pool: Pool, feedEventId: string): Promise<boolean> {
   const res = await pool.query<{ ok: number }>(
-    `SELECT 1 AS ok ${PUBLIC_FEED_EVENT_FROM_SQL} AND fe.id = $1::uuid LIMIT 1`,
+    `SELECT 1 AS ok ${publicFeedEventFromSql()} AND fe.id = $1::uuid LIMIT 1`,
     [feedEventId],
   );
   return (res.rowCount ?? 0) > 0;

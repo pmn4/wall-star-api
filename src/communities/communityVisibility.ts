@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 
+import { playerPassesPublishGateSql } from "../../internal/privacy/canPublishForPlayer.js";
 import {
   buildFallbackDisplayNameMapForGame,
   fetchAllStoredGeneratedNamesForGames,
@@ -12,7 +13,8 @@ import {
  * Visible squad members use the same privacy bar as leaderboards:
  * published sets on a community-linked game, household opt-in, player show flag.
  */
-export const VISIBLE_COMMUNITY_MEMBERS_ALL_SQL = `
+export function visibleCommunityMembersAllSql(): string {
+  return `
   SELECT cm.community_id, cm.player_profile_id
   FROM community_memberships cm
   JOIN player_profiles pp ON pp.id = cm.player_profile_id
@@ -21,6 +23,7 @@ export const VISIBLE_COMMUNITY_MEMBERS_ALL_SQL = `
   WHERE cm.left_at IS NULL
     AND ps.leaderboard_opt_in = true
     AND COALESCE(pgp.show_on_leaderboard, false) = true
+    AND ${playerPassesPublishGateSql()}
     AND EXISTS (
       SELECT 1
       FROM set_records sr
@@ -28,10 +31,11 @@ export const VISIBLE_COMMUNITY_MEMBERS_ALL_SQL = `
       JOIN community_games cg ON cg.game_id = gs.game_id AND cg.community_id = cm.community_id
       WHERE gs.player_profile_id = cm.player_profile_id
         AND sr.published_to_leaderboard = true
-    )
-`;
+    )`;
+}
 
-export const VISIBLE_COMMUNITY_MEMBER_SQL = `
+export function visibleCommunityMemberSql(): string {
+  return `
   SELECT cm.player_profile_id
   FROM community_memberships cm
   JOIN player_profiles pp ON pp.id = cm.player_profile_id
@@ -41,6 +45,7 @@ export const VISIBLE_COMMUNITY_MEMBER_SQL = `
     AND cm.left_at IS NULL
     AND ps.leaderboard_opt_in = true
     AND COALESCE(pgp.show_on_leaderboard, false) = true
+    AND ${playerPassesPublishGateSql()}
     AND EXISTS (
       SELECT 1
       FROM set_records sr
@@ -48,8 +53,8 @@ export const VISIBLE_COMMUNITY_MEMBER_SQL = `
       JOIN community_games cg ON cg.game_id = gs.game_id AND cg.community_id = cm.community_id
       WHERE gs.player_profile_id = cm.player_profile_id
         AND sr.published_to_leaderboard = true
-    )
-`;
+    )`;
+}
 
 export type CommunityLeaderRow = {
   leaderboard_display_name: string;
@@ -170,7 +175,7 @@ async function loadLeaderRowForCommunity(
     player_profile_id: string;
     rep_count: number;
   }>(
-    `WITH visible AS (${VISIBLE_COMMUNITY_MEMBER_SQL}),
+    `WITH visible AS (${visibleCommunityMemberSql()}),
      player_best AS (
        SELECT DISTINCT ON (gs.player_profile_id)
               gs.player_profile_id,
@@ -207,7 +212,7 @@ async function loadLeaderRowsByCommunityId(
     player_profile_id: string;
     rep_count: number;
   }>(
-    `WITH visible AS (${VISIBLE_COMMUNITY_MEMBERS_ALL_SQL}),
+    `WITH visible AS (${visibleCommunityMembersAllSql()}),
      player_best AS (
        SELECT DISTINCT ON (v.community_id, gs.player_profile_id)
               v.community_id,
@@ -246,7 +251,7 @@ async function loadLeaderRowsByCommunityId(
 async function loadVisiblePlayerIdsByCommunityId(pool: Pool): Promise<Map<string, string[]>> {
   const res = await pool.query<{ community_id: string; player_profile_id: string }>(
     `SELECT community_id::text, player_profile_id::text
-     FROM (${VISIBLE_COMMUNITY_MEMBERS_ALL_SQL}) AS visible
+     FROM (${visibleCommunityMembersAllSql()}) AS visible
      ORDER BY community_id, player_profile_id`,
   );
   const byCommunity = new Map<string, string[]>();
@@ -269,7 +274,7 @@ export async function loadCommunityPublicView(
   }
 
   const members = await pool.query<{ player_profile_id: string }>(
-    `WITH visible AS (${VISIBLE_COMMUNITY_MEMBER_SQL})
+    `WITH visible AS (${visibleCommunityMemberSql()})
      SELECT player_profile_id::text FROM visible
      ORDER BY player_profile_id ASC`,
     [communityId],
@@ -411,7 +416,7 @@ export async function loadCommunityListCatalog(pool: Pool): Promise<CommunityLis
 
 export async function countVisibleCommunityMembers(pool: Pool, communityId: string): Promise<number> {
   const result = await pool.query<{ total: string }>(
-    `WITH visible AS (${VISIBLE_COMMUNITY_MEMBER_SQL})
+    `WITH visible AS (${visibleCommunityMemberSql()})
      SELECT COUNT(*)::text AS total FROM visible`,
     [communityId],
   );

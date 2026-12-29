@@ -6,7 +6,7 @@ import {
   isServedAsStoredGeneratedAlias,
 } from "../games/leaderboardAlias.js";
 import {
-  ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL,
+  eligiblePlayerBestAllGamesSql,
   countLeaderboardParticipants,
   rankPublishedLeaderboard,
 } from "../games/leaderboardQuery.js";
@@ -77,7 +77,7 @@ async function loadFallbackPlayerIdsByGameId(
     stored_display_name: string | null;
     stored_source: string | null;
   }>(
-    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL})
+    `WITH player_best AS (${eligiblePlayerBestAllGamesSql()})
      SELECT pb.game_id::text, pb.player_profile_id::text,
             pgl.display_name AS stored_display_name, pgl.source AS stored_source
      FROM player_best pb
@@ -110,7 +110,7 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
   }
 
   const counts = await pool.query<{ game_id: string; participant_count: number }>(
-    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL})
+    `WITH player_best AS (${eligiblePlayerBestAllGamesSql()})
      SELECT game_id::text, COUNT(*)::int AS participant_count
      FROM player_best
      GROUP BY game_id`,
@@ -123,7 +123,7 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
     stored_display_name: string | null;
     stored_source: string | null;
   }>(
-    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL}),
+    `WITH player_best AS (${eligiblePlayerBestAllGamesSql()}),
      ranked AS (
        SELECT
          pb.game_id,

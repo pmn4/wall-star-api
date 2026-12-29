@@ -1,3 +1,4 @@
+import { canPublishForPlayer } from "../internal/privacy/canPublishForPlayer.js";
 import { getPool } from "./db.js";
 
 export type SetUploadStatus = "posted" | "held_for_parent" | "rejected";
@@ -70,6 +71,10 @@ export async function shouldPublishSetOnCreate(playerProfileId: string): Promise
     return false;
   }
   if (row.approval_status === "denied") {
+    return false;
+  }
+  const pool = getPool();
+  if (!(await canPublishForPlayer(pool, playerProfileId))) {
     return false;
   }
   if (row.is_under_13) {

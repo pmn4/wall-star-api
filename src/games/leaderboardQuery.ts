@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 
+import { playerPassesPublishGateSql } from "../../internal/privacy/canPublishForPlayer.js";
 import {
   isServedAsStoredGeneratedAlias,
   resolveFallbackDisplayNameMapForGame,
@@ -8,8 +9,8 @@ import {
 } from "./leaderboardAlias.js";
 
 /** Shared published-set ranking with household/player opt-in filters. */
-
-export const ELIGIBLE_PLAYER_BEST_SQL = `
+export function eligiblePlayerBestSql(): string {
+  return `
   SELECT DISTINCT ON (gs.player_profile_id)
          gs.player_profile_id,
          sr.rep_count AS best_total_reps,
@@ -23,11 +24,13 @@ export const ELIGIBLE_PLAYER_BEST_SQL = `
     AND sr.published_to_leaderboard = true
     AND ps.leaderboard_opt_in = true
     AND COALESCE(pgp.show_on_leaderboard, false) = true
-  ORDER BY gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC
-`;
+    AND ${playerPassesPublishGateSql()}
+  ORDER BY gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC`;
+}
 
 /** Same eligibility filters, but all games in one scan (bootstrap batching). */
-export const ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL = `
+export function eligiblePlayerBestAllGamesSql(): string {
+  return `
   SELECT DISTINCT ON (gs.game_id, gs.player_profile_id)
          gs.game_id,
          gs.player_profile_id,
@@ -41,8 +44,9 @@ export const ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL = `
   WHERE sr.published_to_leaderboard = true
     AND ps.leaderboard_opt_in = true
     AND COALESCE(pgp.show_on_leaderboard, false) = true
-  ORDER BY gs.game_id, gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC
-`;
+    AND ${playerPassesPublishGateSql()}
+  ORDER BY gs.game_id, gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC`;
+}
 
 export type RankedLeaderboardRow = {
   player_profile_id: string;
@@ -57,7 +61,7 @@ export async function listFallbackPlayerIdsForGame(pool: Pool, gameId: string): 
     stored_display_name: string | null;
     stored_source: string | null;
   }>(
-    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_SQL})
+    `WITH player_best AS (${eligiblePlayerBestSql()})
      SELECT pb.player_profile_id::text, pgl.display_name AS stored_display_name, pgl.source AS stored_source
      FROM player_best pb
      LEFT JOIN player_game_leaderboard_names pgl
@@ -77,7 +81,7 @@ export async function listFallbackPlayerIdsForGame(pool: Pool, gameId: string): 
 
 export async function countLeaderboardParticipants(pool: Pool, gameId: string): Promise<number> {
   const result = await pool.query<{ total: string }>(
-    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_SQL})
+    `WITH player_best AS (${eligiblePlayerBestSql()})
      SELECT COUNT(*)::text AS total FROM player_best`,
     [gameId],
   );
@@ -99,7 +103,7 @@ export async function rankPublishedLeaderboard(
     stored_source: string | null;
     rank: number;
   }>(
-    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_SQL}),
+    `WITH player_best AS (${eligiblePlayerBestSql()}),
      ranked AS (
        SELECT
          pb.player_profile_id,

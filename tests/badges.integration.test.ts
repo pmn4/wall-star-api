@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { simulateBadgeAwardFailureForPlayerIds } from "../src/badges/awardBadges.js";
 import { buildApp } from "../src/app.js";
 import { getPool } from "../src/db.js";
+import { insertParentAccountFixture } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME = "game-team-wed";
@@ -135,12 +136,7 @@ describe("player badges (integration)", () => {
     );
     expect(before.rows[0]?.c).toBe(0);
 
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, kid.household_id],
-    );
+    const parentId = await insertParentAccountFixture(pool, kid.household_id, { coppaVerified: true });
     const approve = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
@@ -216,12 +212,7 @@ describe("player badges (integration)", () => {
     parent_approval_request_id: string;
   }) {
     const pool = getPool();
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, kid.household_id],
-    );
+    const parentId = await insertParentAccountFixture(pool, kid.household_id, { coppaVerified: true });
     await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,

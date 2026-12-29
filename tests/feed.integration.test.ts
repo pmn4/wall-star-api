@@ -8,6 +8,7 @@ import { getPool } from "../src/db.js";
 import type { DevicePrincipal } from "../src/auth/deviceToken.js";
 import { upsertFeedReaction } from "../src/feed/reactions.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
+import { insertParentAccountFixture } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME = "game-team-wed";
@@ -120,13 +121,7 @@ describe("feed events and reactions (integration)", () => {
   }
 
   async function parentForHousehold(householdId: string): Promise<string> {
-    const parentId = randomUUID();
-    await getPool().query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, householdId],
-    );
-    return parentId;
+    return insertParentAccountFixture(getPool(), householdId, { coppaVerified: true });
   }
 
   it("posted set creates exactly one feed event", async () => {

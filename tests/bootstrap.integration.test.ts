@@ -21,6 +21,7 @@ import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAli
 import * as leaderboardQuery from "../src/games/leaderboardQuery.js";
 import { getPool } from "../src/db.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
+import { insertParentAccountFixture } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 type BootstrapGame = {
@@ -200,12 +201,10 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     });
     expect(setRes.statusCode).toBe(201);
 
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, $3)`,
-      [parentId, kid.household_id, `Fixture Parent ${fixtureTag()}`],
-    );
+    const parentId = await insertParentAccountFixture(pool, kid.household_id, {
+      coppaVerified: true,
+      displayName: `Fixture Parent ${fixtureTag()}`,
+    });
     const approve = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
@@ -323,12 +322,10 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     });
     expect(setRes.statusCode).toBe(201);
 
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, $3)`,
-      [parentId, claimed.household_id, `Fixture Parent ${tag}`],
-    );
+    const parentId = await insertParentAccountFixture(pool, claimed.household_id, {
+      coppaVerified: true,
+      displayName: `Fixture Parent ${tag}`,
+    });
     const approve = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${claimed.parent_approval_request_id}/approve`,
@@ -592,12 +589,10 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     expect(before?.participant_count ?? 0).toBe(0);
     await gameByClientId(clientRef);
 
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, $3)`,
-      [parentId, kid.household_id, `Parent ${tag}`],
-    );
+    const parentId = await insertParentAccountFixture(pool, kid.household_id, {
+      coppaVerified: true,
+      displayName: `Parent ${tag}`,
+    });
     const approve = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,

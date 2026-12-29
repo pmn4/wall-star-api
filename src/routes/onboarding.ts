@@ -4,7 +4,12 @@ import type { PoolClient } from "pg";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { isUnder13AgeBand, normalizedAgeBandForResponse } from "../ageBand.js";
+import {
+  normalizedAgeBandForResponse,
+  parseAgeSource,
+  playerRequiresParentHold,
+  type AgeSourceValue,
+} from "../ageBand.js";
 import {
   claimSecretsMatch,
   hashClaimSecret,
@@ -21,6 +26,7 @@ type ClaimBody = {
   device_install_id?: string;
   display_name?: string;
   age_band?: string;
+  age_source?: string;
   invite_code?: string;
   claim_secret?: string;
 };
@@ -197,6 +203,16 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
       void reply.status(400).send(errorBody(ApiErrorCode.validation, "age_band must be a string"));
       return;
     }
+    if (body.age_source !== undefined && typeof body.age_source !== "string") {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "age_source must be a string"));
+      return;
+    }
+    const parsedSource = parseAgeSource(body.age_source);
+    if (parsedSource === null) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "age_source is invalid"));
+      return;
+    }
+    const ageSource: AgeSourceValue = parsedSource;
     if (body.display_name !== undefined && typeof body.display_name !== "string") {
       void reply.status(400).send(errorBody(ApiErrorCode.validation, "display_name must be a string"));
       return;
@@ -245,7 +261,7 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
       return;
     }
 
-    const isUnder13 = isUnder13AgeBand(body.age_band);
+    const isUnder13 = playerRequiresParentHold(body.age_band, ageSource);
     const accountState = isUnder13 ? "pending_parent_approval" : "approved";
     const responseAgeBand = normalizedAgeBandForResponse(body.age_band);
     const bearerToken = parseBearerToken(request);
@@ -325,16 +341,17 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
           }
 
           await client.query(
-            `INSERT INTO parent_settings (household_id) VALUES ($1::uuid)
+            `INSERT INTO parent_settings (household_id, feed_visible_to_friends, leaderboard_opt_in)
+             VALUES ($1::uuid, false, false)
              ON CONFLICT (household_id) DO NOTHING`,
             [householdId],
           );
 
           const profile = await client.query<{ id: string }>(
-            `INSERT INTO player_profiles (household_id, display_name, is_under_13, avatar_emoji)
-             VALUES ($1::uuid, $2, $3, 'figure.lacrosse')
+            `INSERT INTO player_profiles (household_id, display_name, is_under_13, avatar_emoji, age_source)
+             VALUES ($1::uuid, $2, $3, 'figure.lacrosse', $4)
              RETURNING id::text`,
-            [householdId, displayName, isUnder13],
+            [householdId, displayName, isUnder13, ageSource],
           );
           const playerId = profile.rows[0]?.id;
           if (!playerId) {

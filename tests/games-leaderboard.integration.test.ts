@@ -15,6 +15,7 @@ import {
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
+import { insertParentAccountFixture } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME_CLIENT_ID = "game-team-wed";
@@ -221,12 +222,7 @@ describe("games + leaderboard (integration)", () => {
     expect(beforeBody.entries.some((e) => e.best_total_reps === markerReps)).toBe(false);
     expectNoPrivateIdentityFields(beforeBody);
 
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, kid.household_id],
-    );
+    const parentId = await insertParentAccountFixture(pool, kid.household_id, { coppaVerified: true });
     const approve = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
@@ -287,12 +283,7 @@ describe("games + leaderboard (integration)", () => {
       },
     });
 
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, kid.household_id],
-    );
+    const parentId = await insertParentAccountFixture(pool, kid.household_id);
     await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
