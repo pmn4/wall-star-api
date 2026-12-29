@@ -6,6 +6,9 @@ import { GENERATED_LEADERBOARD_ALIAS_PATTERN, LEADERBOARD_ALIAS_WORDS } from "./
 
 type Db = Pool | PoolClient;
 
+/** Integration tests: simulate alias failure for these player ids only (parallel-safe). */
+export const simulateAliasFailureForPlayerIds = new Set<string>();
+
 function pickGeneratedAlias(): string {
   const word = LEADERBOARD_ALIAS_WORDS[randomInt(LEADERBOARD_ALIAS_WORDS.length)] ?? "Star";
   const suffix = randomInt(10, 10_000);
@@ -18,6 +21,9 @@ export async function ensureLeaderboardAlias(
   playerProfileId: string,
   gameId: string,
 ): Promise<string> {
+  if (simulateAliasFailureForPlayerIds.has(playerProfileId.toLowerCase())) {
+    throw new Error("simulated alias failure");
+  }
   const existing = await db.query<{ display_name: string }>(
     `SELECT display_name FROM player_game_leaderboard_names
      WHERE player_profile_id = $1::uuid AND game_id = $2::uuid`,

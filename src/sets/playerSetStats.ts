@@ -11,6 +11,9 @@ export type StreakSnapshot = {
   consecutive_days: number;
 };
 
+/** Cap distinct-day fetch; streaks longer than this are truncated (documented in set-upload-stats.md). */
+export const STREAK_DISTINCT_DAY_LOOKBACK = 400;
+
 function utcDayKey(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
@@ -41,26 +44,24 @@ export async function loadPersonalBestForSet(
   setRecordId: string,
   thisSetRepCount: number,
 ): Promise<PersonalBestSnapshot> {
-  const bestAll = await db.query<{ best: number }>(
-    `SELECT COALESCE(MAX(sr.rep_count), 0)::int AS best
+  const stats = await db.query<{
+    best_all: number;
+    best_others: number;
+    other_count: number;
+  }>(
+    `SELECT COALESCE(MAX(sr.rep_count), 0)::int AS best_all,
+            COALESCE(MAX(sr.rep_count) FILTER (WHERE sr.id <> $3::uuid), 0)::int AS best_others,
+            COUNT(*) FILTER (WHERE sr.id <> $3::uuid)::int AS other_count
      FROM set_records sr
      JOIN game_sessions gs ON gs.id = sr.game_session_id
      WHERE gs.player_profile_id = $1::uuid AND gs.game_id = $2::uuid`,
-    [playerProfileId, gameId],
-  );
-  const totalReps = bestAll.rows[0]?.best ?? 0;
-
-  const bestOthers = await db.query<{ best: number }>(
-    `SELECT COALESCE(MAX(sr.rep_count), 0)::int AS best
-     FROM set_records sr
-     JOIN game_sessions gs ON gs.id = sr.game_session_id
-     WHERE gs.player_profile_id = $1::uuid
-       AND gs.game_id = $2::uuid
-       AND sr.id <> $3::uuid`,
     [playerProfileId, gameId, setRecordId],
   );
-  const previousBest = bestOthers.rows[0]?.best ?? 0;
-  const isNewPb = thisSetRepCount > previousBest;
+  const row = stats.rows[0];
+  const totalReps = row?.best_all ?? 0;
+  const previousBest = row?.best_others ?? 0;
+  const otherCount = row?.other_count ?? 0;
+  const isNewPb = otherCount === 0 || thisSetRepCount > previousBest;
 
   return { total_reps: totalReps, is_new_pb: isNewPb };
 }
@@ -71,8 +72,9 @@ export async function loadActivityStreak(db: Db, playerProfileId: string): Promi
      FROM set_records sr
      JOIN game_sessions gs ON gs.id = sr.game_session_id
      WHERE gs.player_profile_id = $1::uuid
-     ORDER BY day DESC`,
-    [playerProfileId],
+     ORDER BY day DESC
+     LIMIT $2`,
+    [playerProfileId, STREAK_DISTINCT_DAY_LOOKBACK],
   );
   const dayKeys = days.rows.map((r) => r.day);
   return { consecutive_days: consecutiveUtcDaysFromSorted(dayKeys) };

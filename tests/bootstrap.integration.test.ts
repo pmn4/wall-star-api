@@ -278,7 +278,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       return;
     }
     const tag = fixtureTag();
-    const gameId = await resolveBeatTheClockGameId();
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
     const alias = `WolfPack_${tag}`;
     const leaderboardReps = uniqueReps(`${tag}-approve`);
     const claim = await app.inject({
@@ -305,7 +305,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       alias,
     );
 
-    const beforeApprove = await gameByClientId(CLIENT_GAME_ID);
+    const beforeApprove = await gameByClientId(clientRef);
 
     const setRes = await app.inject({
       method: "POST",
@@ -314,7 +314,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       payload: {
         client_set_id: randomUUID(),
         client_player_id: claimed.player_profile_id,
-        game_id: CLIENT_GAME_ID,
+        game_id: clientRef,
         total_reps: leaderboardReps,
       },
     });
@@ -333,7 +333,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     });
     expect(approve.statusCode).toBe(200);
 
-    const game = await gameByClientId(CLIENT_GAME_ID);
+    const game = await gameByClientId(clientRef);
     expect(game?.participant_count).toBe((beforeApprove?.participant_count ?? 0) + 1);
     expect(game?.current_leader?.leaderboard_display_name).toBe(alias);
     expect(game?.current_leader?.rep_count).toBe(leaderboardReps);

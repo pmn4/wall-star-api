@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
 import { getPool } from "../src/db.js";
+import { simulateAliasFailureForPlayerIds } from "../src/games/leaderboardAlias.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME = "game-team-wed";
@@ -72,6 +73,16 @@ describe("POST /v1/sets upload stats and hardening (integration)", () => {
     return { ...(res.json() as SetUploadBody), statusCode: res.statusCode };
   }
 
+  it("first set with zero reps is still a personal best", async () => {
+    if (skip) {
+      return;
+    }
+    const player = await claimTeen(`Zero PB ${randomUUID().slice(0, 8)}`);
+    const res = await postSet(player.device_token, player.player_profile_id, randomUUID(), 0);
+    expect(res.statusCode).toBe(201);
+    expect(res.personal_best).toEqual({ total_reps: 0, is_new_pb: true });
+  });
+
   it("personal_best progresses and flags new PB", async () => {
     if (skip) {
       return;
@@ -89,6 +100,24 @@ describe("POST /v1/sets upload stats and hardening (integration)", () => {
 
     const third = await postSet(player.device_token, player.player_profile_id, randomUUID(), 15);
     expect(third.personal_best).toEqual({ total_reps: 15, is_new_pb: true });
+  });
+
+  it("held set upload still ensures leaderboard alias row", async () => {
+    if (skip) {
+      return;
+    }
+    const kid = await claimUnder13(`Held Alias ${randomUUID().slice(0, 8)}`);
+    const pool = getPool();
+    const res = await postSet(kid.device_token, kid.player_profile_id, randomUUID(), 5);
+    expect(res.statusCode).toBe(201);
+    expect(res.publish_status).toBe("held_for_parent");
+    const alias = await pool.query(
+      `SELECT display_name FROM player_game_leaderboard_names
+       WHERE player_profile_id = $1::uuid
+       LIMIT 1`,
+      [kid.player_profile_id],
+    );
+    expect(alias.rowCount).toBe(1);
   });
 
   it("held sets count toward personal best but not leaderboard publish", async () => {
@@ -217,14 +246,14 @@ describe("POST /v1/sets upload stats and hardening (integration)", () => {
       return;
     }
     const player = await claimTeen(`Alias Fail ${randomUUID().slice(0, 8)}`);
-    const pool = getPool();
-    await pool.query(`ALTER TABLE player_game_leaderboard_names RENAME TO player_game_leaderboard_names_off`);
+    const playerKey = player.player_profile_id.toLowerCase();
+    simulateAliasFailureForPlayerIds.add(playerKey);
     try {
       const res = await postSet(player.device_token, player.player_profile_id, randomUUID(), 3);
       expect(res.statusCode).toBe(201);
       expect(res.publish_status).toBe("posted");
     } finally {
-      await pool.query(`ALTER TABLE player_game_leaderboard_names_off RENAME TO player_game_leaderboard_names`);
+      simulateAliasFailureForPlayerIds.delete(playerKey);
     }
   });
 

@@ -13,7 +13,7 @@ Per **player** and **game** of the uploaded set (`game_sessions.game_id`).
 | Field | Meaning |
 |-------|---------|
 | `total_reps` | Maximum `rep_count` among **all** of the player’s sets for that game. |
-| `is_new_pb` | `true` when this request’s set `rep_count` is **strictly greater** than every **other** set by that player for that game (ties are not a new PB). |
+| `is_new_pb` | `true` when this set is the **first** for that player+game, or when `rep_count` is **strictly greater** than every **other** set (a tie at the existing max is not a new PB). A first set with `0` reps is still a PB (`is_new_pb: true`). |
 
 **Held and rejected sets count** toward the player’s own PB — they are the player’s data even when `published_to_leaderboard = false`. They never affect public leaderboard PB (published-only), which is unchanged in `leaderboardQuery.ts`.
 
@@ -32,3 +32,18 @@ Global activity streak for the token player (any game).
 **What counts:** Every `set_records` row for the player, regardless of `published_to_leaderboard` or upload `status` / `publish_status`.
 
 Example: sets on Mon, Tue, Wed → `3`. No set Thu; set Fri → `1`. Two sets same UTC day → that day counts once.
+
+**Lookback cap:** The server scans at most the **400** most recent distinct UTC activity days when computing streak (see `STREAK_DISTINCT_DAY_LOOKBACK`). Longer unbroken streaks would be reported as `400`.
+
+## Request validation (related)
+
+| Field | Rule |
+|-------|------|
+| `duration_seconds` | Optional; when provided must be an integer **1–86_400** (seconds per day). Omission still defaults stored duration to `60` without counting toward the 60s badge unless explicitly sent. |
+| `total_reps` | Non-negative integer up to `2_147_483_647` (int4 column max). |
+
+## Leaderboard alias on upload
+
+`ensureLeaderboardAlias` runs after every **new** set save (posted, held, or rejected) so held players still get a server alias row; only **posted** sets appear on public leaderboards.
+
+Indexes: migration `1735066500000_set-records-stats-indexes.cjs` (`set_records.game_session_id`, `game_sessions(player_profile_id, game_id)`).

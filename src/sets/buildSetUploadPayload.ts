@@ -39,12 +39,12 @@ export async function buildSetUploadPayload(params: BuildParams): Promise<SetUpl
 
   let newBadges: EarnedBadgePayload[] = [];
   if (params.runPostCommitSideEffects) {
+    try {
+      await ensureLeaderboardAlias(params.pool, params.playerProfileId, params.gameId);
+    } catch (err) {
+      params.log.error({ err }, "leaderboard alias ensure failed after set save");
+    }
     if (publishStatus === "posted") {
-      try {
-        await ensureLeaderboardAlias(params.pool, params.playerProfileId, params.gameId);
-      } catch (err) {
-        params.log.error({ err }, "leaderboard alias ensure failed after set save");
-      }
       newBadges = await awardBadgesForPostedSet(
         params.pool,
         params.playerProfileId,
