@@ -1,0 +1,65 @@
+# Game detail & leaderboard
+
+Public read endpoints (no `Authorization` header), same as `GET /v1/bootstrap`.
+
+## Resolve `gameId`
+
+Path param matches `POST /v1/sets` body `game_id`: Postgres `games.id` (UUID text), `slug`, or `client_game_id` (seed: `game-team-wed`).
+
+Unknown or **unpublished** games → `404` `{ "code": "not_found", "message": "Game not found" }`.
+
+## `GET /v1/games/:gameId`
+
+Returns catalog fields the client needs to render a game screen:
+
+- `id`, `slug`, `client_game_id`, `title`, `description`
+- `routine_id` and nested `routine` `{ id, slug, title }` when linked
+- `badges[]` from `game_badges`
+
+## `GET /v1/games/:gameId/leaderboard`
+
+### Auth & visibility
+
+Public. A player appears only when **all** hold:
+
+1. At least one set for this game with `published_to_leaderboard = true` (held/rejected uploads excluded).
+2. `parent_settings.leaderboard_opt_in = true` for the player’s household (default **false**).
+3. `player_game_privacy.show_on_leaderboard = true` (default **false**; missing row treated as false).
+
+### Ranking
+
+- **Metric:** each eligible player’s **best** `rep_count` among published sets for this game.
+- **Tiebreak:** earlier `uploaded_at` of the achieving set, then `player_profile_id` ascending.
+- **`rank`:** JSON **number**, 1-based, sorted numerically in responses.
+
+### Pagination
+
+| Query | Default | Max | Validation |
+|-------|---------|-----|------------|
+| `limit` | 25 | 100 | integer 1–100 |
+| `offset` | 0 | 10_000 | non-negative integer ≤ 10_000 |
+
+Bad params → `400` `validation_error` (including oversized `offset`; never `503` from bigint overflow).
+
+**Known gap:** offset pagination can shift if new published sets land between requests (duplicates/gaps across pages). Keyset cursors may follow later.
+
+### Display names
+
+Entries expose only `rank`, `leaderboard_display_name`, and `best_total_reps`.
+
+Aliases live in `player_game_leaderboard_names` per `(player_profile_id, game_id)`. The server **generates** missing aliases on first set upload or leaderboard read using an internal allowlisted word + numeric suffix (pattern `^[A-Z][a-z]+[0-9]{2,4}$`). Never derived from `player_profile_id` or claim `display_name`.
+
+**Future write routes:** aliases must remain server-generated, allowlist-validated, or parent-approved — not arbitrary free text from children.
+
+## Shared ranking module
+
+`src/games/leaderboardQuery.ts` exports `rankPublishedLeaderboard` and `countLeaderboardParticipants` for bootstrap “current leader” work in parallel PRs.
+
+## Migrations
+
+- `1735066200000_player-game-leaderboard-names.cjs` — alias table
+- `1735066300000_leaderboard-alias-uniqueness-backfill.cjs` — unique `(game_id, display_name)`, backfill random aliases
+
+## Other gaps
+
+- `POST /v1/sets` still accepts unpublished `game_id` (pre-existing); those sets never surface on leaderboard.

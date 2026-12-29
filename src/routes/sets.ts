@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
 
 import { parseUuid, requireDevicePrincipal } from "../auth/deviceToken.js";
+import { ensureLeaderboardAlias } from "../games/leaderboardAlias.js";
+import { resolveGameRef } from "../games/resolveGame.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 import { resolveSetUploadStatus, shouldPublishSetOnCreate } from "../setStatus.js";
@@ -19,18 +21,6 @@ type SetBody = {
   duration_seconds?: number;
   routine_title?: string;
 };
-
-async function resolveGameId(gameRef: string | undefined): Promise<string | null> {
-  if (!gameRef) {
-    return null;
-  }
-  const pool = getPool();
-  const byClient = await pool.query<{ id: string }>(
-    `SELECT id FROM games WHERE client_game_id = $1 OR slug = $1 OR id::text = $1 LIMIT 1`,
-    [gameRef],
-  );
-  return byClient.rows[0]?.id ?? null;
-}
 
 export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/sets", async (request, reply) => {
@@ -105,7 +95,8 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
         return;
       }
 
-      const gameId = await resolveGameId(body.game_id);
+      const gameRow = body.game_id ? await resolveGameRef(body.game_id) : null;
+      const gameId = gameRow?.id ?? null;
       if (!gameId) {
         void reply.status(400).send(errorBody(ApiErrorCode.validation, "Unknown game_id"));
         return;
@@ -155,6 +146,8 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
         principal.playerProfileId,
         setRow?.published_to_leaderboard ?? false,
       );
+
+      await ensureLeaderboardAlias(pool, principal.playerProfileId, gameId);
 
       void reply.status(201).send({
         id: setRow?.id,
