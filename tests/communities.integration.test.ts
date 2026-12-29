@@ -294,7 +294,18 @@ describe("communities (integration)", () => {
       detailBody.community.members[0]!.leaderboard_display_name,
     );
 
+    const list = await app.inject({
+      method: "GET",
+      url: "/v1/communities",
+    });
+    expect(list.statusCode).toBe(200);
+    const listed = (list.json() as { communities: { slug: string; visible_member_count: number }[] }).communities.find(
+      (c) => c.slug === isolated.slug,
+    );
+    expect(listed?.visible_member_count).toBeGreaterThanOrEqual(1);
+
     expectNoPrivateIdentityFields(detailBody, secretName);
+    expectNoPrivateIdentityFields(list.json(), secretName);
   });
 
   it("does not replay Idempotency-Key across players or without auth", async () => {
