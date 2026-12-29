@@ -14,7 +14,7 @@ Claim creates `households`, `player_profiles`, `parent_settings`, and under-13 `
 
 **Weakness (link code):** The code is shown on the **child’s** device. A child can enter it on a second device or browser, mint a `parent_accounts` row for their own `household_id`, and approve their own `onboarding_claim` or later flip visibility. That is not proof of parenthood; whether it satisfies verifiable parental consent is a **legal** question for Patrick, not engineering.
 
-**Engineering default:** Link code + `parent_credentials` for binding, paired with **decision 1** mitigations before production parent zone. Deprecate guessable `Bearer parent:<uuid>` (decision 10).
+**Engineering path:** Link code + `parent_credentials` for binding; **decision 1** (Patrick’s explicit choice, not an engineering default) before production parent zone. Deprecate guessable `Bearer parent:<uuid>` (decision 10).
 
 ## 2. Mapping to tables and routes
 
@@ -44,13 +44,13 @@ Video never uploads — no multipart media in `ROUTES.md`. `POST /v1/sets` store
 
 ## 4. Decisions for Patrick
 
-1. **Parent-proof strength / consent method** (mitigate link-code weakness): (a) Parent app **Sign in with Apple** plus an adult signal before sensitive actions — today the API only stores `apple_subject` (verifiable repeat login); Apple may expose age-range or Family Sharing role to the **client** per Apple’s current APIs — confirm with legal/product what counts as “adult” before relying on it. Risk: wrong if Apple signal is weak or optional. (b) **Hold period** after link: child device shows “parent linked”; approve and visibility PATCHs inactive until delay ends. Risk: child still linked fake parent but blast radius delayed. (c) **Out-of-band proof** (parent email domain, mailed code, in-person coach). Risk: cost/friction; stronger if enforced. (d) **Accept MVP risk** while decision 2 keeps all public visibility default-off and document acceptance. **Recommend (d) + 2A for first ship;** add (b) or (a) before any default-on visibility or teen-equivalent flows.
+1. **Parent-proof strength / consent method** (mitigate link-code weakness): (a) Parent app **Sign in with Apple** plus an adult signal before sensitive actions — today the API only stores `apple_subject` (verifiable repeat login); Apple may expose age-range or Family Sharing role to the **client** per Apple’s current APIs — confirm with legal/product what counts as “adult” before relying on it. Risk: wrong if Apple signal is weak or optional. (b) **Hold period** after link: child device shows “parent linked”; approve and visibility PATCHs inactive until delay ends. Risk: child still linked fake parent but blast radius delayed. (c) **Out-of-band proof** (parent email domain, mailed code, in-person coach). Risk: cost/friction; stronger if enforced. (d) **Accept MVP risk** while decision 2 keeps all public visibility default-off — only valid as **Patrick’s explicit written acceptance**, not an engineering default. Risk: self-parent gate remains; public blast radius limited only if 2A holds. **Suggest presenting (d)+2A for Patrick’s sign-off on first ship;** add (b) or (a) before default-on visibility or teen-equivalent flows.
 
 2. **Leaderboard visibility after onboarding approve** — (A) Keep `leaderboard_opt_in` and `show_on_leaderboard` false until PATCH. (B) Household opt-in on approve. (C) Both on approve. **Recommend A** (pairs with 1d).
 
 3. **Aliases free text?** — (A) Allowlist only. (B) Parent-validated custom. (C) Child/parent `legacy` free text. **Recommend A;** B if parents need readable names (`docs/notes/games-leaderboard.md`).
 
-4. **Age band trust** — `is_under_13` comes from claim `age_band` (`onboarding.ts`); claiming 13+ skips `parent_approval_requests` entirely. (A) Trust client declaration. (B) Under-13 default when omitted (already true). (C) Allow parent correction later with re-gate. **Recommend B unchanged + (C)** before widening social features.
+4. **Age band trust** — `is_under_13` comes from claim `age_band` (`onboarding.ts`; omitted/blank → under-13 per `src/ageBand.ts`); declaring 13+ **still skips** `parent_approval_requests` entirely — nothing in (B) or (C) closes that bypass today. (A) Trust client declaration. (B) Under-13 default when omitted (already true). (C) Parent correction later with re-gate. **Recommend keep B + add C** before widening social features; separate product/legal call if 13+ self-declaration must be hardened.
 
 5. **Onboarding deny** — (A) Denied → uploads stay `rejected` until approve. (B) Reclaim/resubmit flow. **Recommend A.**
 
