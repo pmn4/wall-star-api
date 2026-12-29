@@ -18,37 +18,48 @@ Returns catalog fields the client needs to render a game screen:
 
 ## `GET /v1/games/:gameId/leaderboard`
 
-### Ranking (documented contract)
+### Auth & visibility
 
-- **Metric:** each player’s **best** `total_reps` (`set_records.rep_count`) among sets for this game where `published_to_leaderboard = true`.
-- **Excluded:** `held_for_parent` and `rejected` uploads keep `published_to_leaderboard = false` and never affect rank or appear as rows.
-- **Tiebreak** (stable): higher `best_total_reps` first; then earlier `uploaded_at` of the set that achieved that best; then `player_profile_id` ascending.
+Public. A player appears only when **all** hold:
+
+1. At least one set for this game with `published_to_leaderboard = true` (held/rejected uploads excluded).
+2. `parent_settings.leaderboard_opt_in = true` for the player’s household (default **false**).
+3. `player_game_privacy.show_on_leaderboard = true` (default **false**; missing row treated as false).
+
+### Ranking
+
+- **Metric:** each eligible player’s **best** `rep_count` among published sets for this game.
+- **Tiebreak:** earlier `uploaded_at` of the achieving set, then `player_profile_id` ascending.
+- **`rank`:** JSON **number**, 1-based, sorted numerically in responses.
 
 ### Pagination
 
 | Query | Default | Max | Validation |
 |-------|---------|-----|------------|
-| `limit` | 25 | 100 | integer ≥ 1 and ≤ 100 |
-| `offset` | 0 | — | non-negative integer |
+| `limit` | 25 | 100 | integer 1–100 |
+| `offset` | 0 | 10_000 | non-negative integer ≤ 10_000 |
 
-Bad params → `400` `validation_error`.
+Bad params → `400` `validation_error` (including oversized `offset`; never `503` from bigint overflow).
 
-Ordering is stable for a fixed dataset: sort key is `(rank)` as defined above.
+**Known gap:** offset pagination can shift if new published sets land between requests (duplicates/gaps across pages). Keyset cursors may follow later.
 
 ### Display names
 
-Response entries include only:
+Entries expose only `rank`, `leaderboard_display_name`, and `best_total_reps`.
 
-- `rank` (1-based)
-- `leaderboard_display_name` (game-specific alias)
-- `best_total_reps`
+Aliases live in `player_game_leaderboard_names` per `(player_profile_id, game_id)`. The server **generates** missing aliases on first set upload or leaderboard read using an internal allowlisted word + numeric suffix (pattern `^[A-Z][a-z]+[0-9]{2,4}$`). Never derived from `player_profile_id` or claim `display_name`.
 
-Never `player_profile_id`, claim `display_name`, or household fields.
+**Future write routes:** aliases must remain server-generated, allowlist-validated, or parent-approved — not arbitrary free text from children.
 
-**Alias source:** `player_game_leaderboard_names` for `(player_profile_id, game_id)`.
+## Shared ranking module
 
-**Fallback** when no row exists: `WallStar_<first 8 hex chars of player UUID>` (no dashes). Clients may later set aliases via a future write API; until then the fallback is deterministic and COPPA-safe.
+`src/games/leaderboardQuery.ts` exports `rankPublishedLeaderboard` and `countLeaderboardParticipants` for bootstrap “current leader” work in parallel PRs.
 
-## Migration
+## Migrations
 
-`1735066200000_player-game-leaderboard-names.cjs` adds `player_game_leaderboard_names`.
+- `1735066200000_player-game-leaderboard-names.cjs` — alias table
+- `1735066300000_leaderboard-alias-uniqueness-backfill.cjs` — unique `(game_id, display_name)`, backfill random aliases
+
+## Other gaps
+
+- `POST /v1/sets` still accepts unpublished `game_id` (pre-existing); those sets never surface on leaderboard.

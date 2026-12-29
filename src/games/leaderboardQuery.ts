@@ -1,0 +1,93 @@
+import type { Pool } from "pg";
+
+import { ensureLeaderboardAlias } from "./leaderboardAlias.js";
+
+/** Shared published-set ranking with household/player opt-in filters. */
+
+const ELIGIBLE_PLAYER_BEST_SQL = `
+  SELECT DISTINCT ON (gs.player_profile_id)
+         gs.player_profile_id,
+         sr.rep_count AS best_total_reps,
+         sr.uploaded_at AS achieved_at
+  FROM set_records sr
+  JOIN game_sessions gs ON gs.id = sr.game_session_id
+  JOIN player_profiles pp ON pp.id = gs.player_profile_id
+  JOIN parent_settings ps ON ps.household_id = pp.household_id
+  LEFT JOIN player_game_privacy pgp ON pgp.player_profile_id = pp.id
+  WHERE gs.game_id = $1::uuid
+    AND sr.published_to_leaderboard = true
+    AND ps.leaderboard_opt_in = true
+    AND COALESCE(pgp.show_on_leaderboard, false) = true
+  ORDER BY gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC
+`;
+
+export type RankedLeaderboardRow = {
+  player_profile_id: string;
+  rank: number;
+  best_total_reps: number;
+  leaderboard_display_name: string;
+};
+
+export async function countLeaderboardParticipants(pool: Pool, gameId: string): Promise<number> {
+  const result = await pool.query<{ total: string }>(
+    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_SQL})
+     SELECT COUNT(*)::text AS total FROM player_best`,
+    [gameId],
+  );
+  return Number(result.rows[0]?.total ?? "0");
+}
+
+export async function rankPublishedLeaderboard(
+  pool: Pool,
+  gameId: string,
+  options: { limit: number; offset: number },
+): Promise<{ entries: RankedLeaderboardRow[]; total: number }> {
+  const { limit, offset } = options;
+  const total = await countLeaderboardParticipants(pool, gameId);
+
+  const rows = await pool.query<{
+    player_profile_id: string;
+    best_total_reps: number;
+    stored_display_name: string | null;
+    rank: number;
+  }>(
+    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_SQL}),
+     ranked AS (
+       SELECT
+         pb.player_profile_id,
+         pb.best_total_reps,
+         pgl.display_name AS stored_display_name,
+         ROW_NUMBER() OVER (
+           ORDER BY pb.best_total_reps DESC, pb.achieved_at ASC, pb.player_profile_id ASC
+         )::int AS rank
+       FROM player_best pb
+       LEFT JOIN player_game_leaderboard_names pgl
+         ON pgl.player_profile_id = pb.player_profile_id
+        AND pgl.game_id = $1::uuid
+     )
+     SELECT
+       player_profile_id::text,
+       best_total_reps,
+       stored_display_name,
+       rank
+     FROM ranked
+     ORDER BY rank ASC
+     LIMIT $2 OFFSET $3`,
+    [gameId, limit, offset],
+  );
+
+  const entries: RankedLeaderboardRow[] = [];
+  for (const row of rows.rows) {
+    const leaderboard_display_name =
+      row.stored_display_name?.trim() ||
+      (await ensureLeaderboardAlias(pool, row.player_profile_id, gameId));
+    entries.push({
+      player_profile_id: row.player_profile_id,
+      rank: row.rank,
+      best_total_reps: row.best_total_reps,
+      leaderboard_display_name,
+    });
+  }
+
+  return { entries, total };
+}

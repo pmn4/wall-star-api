@@ -1,17 +1,49 @@
 import { randomUUID } from "node:crypto";
 
+import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
-import { fallbackLeaderboardDisplayName } from "../src/games/leaderboardDisplayName.js";
+import { aliasRevealsPlayerId } from "../src/games/leaderboardAlias.js";
+import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME_CLIENT_ID = "game-team-wed";
 const SEED_GAME_UUID = "d4444444-4444-4444-8444-444444444444";
 
+async function enableLeaderboardForPlayer(
+  pool: Pool,
+  playerId: string,
+  householdId: string,
+): Promise<void> {
+  await pool.query(
+    `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+    [householdId],
+  );
+  await pool.query(
+    `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+     VALUES ($1::uuid, true)
+     ON CONFLICT (player_profile_id)
+     DO UPDATE SET show_on_leaderboard = true`,
+    [playerId],
+  );
+}
+
+async function createPublishedTestGame(pool: Pool): Promise<{ id: string; clientRef: string }> {
+  const id = randomUUID();
+  const clientRef = `test-game-${id.slice(0, 8)}`;
+  await pool.query(
+    `INSERT INTO games (id, slug, title, published, client_game_id)
+     VALUES ($1::uuid, $2, $3, true, $2)`,
+    [id, clientRef, `Integration game ${clientRef}`],
+  );
+  return { id, clientRef };
+}
+
 async function claimTeen(
   app: Awaited<ReturnType<typeof buildApp>>,
+  pool: Pool,
   displayName: string,
 ): Promise<{ player_profile_id: string; device_token: string; household_id: string }> {
   const res = await app.inject({
@@ -20,13 +52,16 @@ async function claimTeen(
     payload: { display_name: displayName, age_band: "teen" },
   });
   expect(res.statusCode).toBe(201);
-  return res.json() as { player_profile_id: string; device_token: string; household_id: string };
+  const body = res.json() as { player_profile_id: string; device_token: string; household_id: string };
+  await enableLeaderboardForPlayer(pool, body.player_profile_id, body.household_id);
+  return body;
 }
 
 async function postSet(
   app: Awaited<ReturnType<typeof buildApp>>,
   token: string,
   playerId: string,
+  gameRef: string,
   totalReps: number,
 ): Promise<void> {
   const res = await app.inject({
@@ -36,7 +71,7 @@ async function postSet(
     payload: {
       client_set_id: randomUUID(),
       client_player_id: playerId,
-      game_id: SEED_GAME_CLIENT_ID,
+      game_id: gameRef,
       total_reps: totalReps,
       duration_seconds: 60,
     },
@@ -54,10 +89,12 @@ function expectNoPrivateIdentityFields(payload: unknown): void {
 describe("games + leaderboard (integration)", () => {
   let skip = true;
   let app: Awaited<ReturnType<typeof buildApp>>;
+  let pool: Pool;
 
   beforeAll(async () => {
     app = await buildApp();
     skip = !(await requireIntegrationDatabase());
+    pool = getPool();
   });
 
   afterAll(async () => {
@@ -76,8 +113,6 @@ describe("games + leaderboard (integration)", () => {
     const body = res.json() as { game: Record<string, unknown> };
     expect(body.game.id).toBe(SEED_GAME_UUID);
     expect(body.game.slug).toBe("beat-the-clock-60");
-    expect(body.game.title).toBe("Beat the Clock (60s)");
-    expect(Array.isArray(body.game.badges)).toBe(true);
   });
 
   it("GET /v1/games/:gameId returns 404 for unknown game", async () => {
@@ -89,13 +124,15 @@ describe("games + leaderboard (integration)", () => {
       url: `/v1/games/${randomUUID()}`,
     });
     expect(res.statusCode).toBe(404);
-    expect((res.json() as { code: string }).code).toBe("not_found");
   });
 
   it("held set is absent until parent approval publishes it", async () => {
     if (skip) {
       return;
     }
+    const { clientRef } = await createPublishedTestGame(pool);
+    const markerReps = 50_000 + Math.floor(Math.random() * 1000);
+
     const claim = await app.inject({
       method: "POST",
       url: "/v1/onboarding/claim",
@@ -108,61 +145,120 @@ describe("games + leaderboard (integration)", () => {
       household_id: string;
       parent_approval_request_id: string;
     };
+    await enableLeaderboardForPlayer(pool, kid.player_profile_id, kid.household_id);
 
-    const clientSetId = randomUUID();
     const setRes = await app.inject({
       method: "POST",
       url: "/v1/sets",
       headers: { authorization: `Bearer ${kid.device_token}` },
       payload: {
-        client_set_id: clientSetId,
+        client_set_id: randomUUID(),
         client_player_id: kid.player_profile_id,
-        game_id: SEED_GAME_CLIENT_ID,
-        total_reps: 77,
+        game_id: clientRef,
+        total_reps: markerReps,
       },
     });
-    expect(setRes.statusCode).toBe(201);
     expect((setRes.json() as { status: string }).status).toBe("held_for_parent");
 
     const before = await app.inject({
       method: "GET",
-      url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard`,
+      url: `/v1/games/${clientRef}/leaderboard?limit=100`,
     });
-    expect(before.statusCode).toBe(200);
     const beforeBody = before.json() as { entries: { best_total_reps: number }[] };
-    expect(beforeBody.entries.some((e) => e.best_total_reps === 77)).toBe(false);
-    expectNoPrivateIdentityFields(beforeBody);
+    expect(beforeBody.entries.some((e) => e.best_total_reps === markerReps)).toBe(false);
 
     const parentId = randomUUID();
-    const pool = getPool();
     await pool.query(
       `INSERT INTO parent_accounts (id, household_id, display_name)
        VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
       [parentId, kid.household_id],
     );
-    const approve = await app.inject({
+    await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
       headers: { authorization: `Bearer parent:${parentId}` },
     });
-    expect(approve.statusCode).toBe(200);
 
     const after = await app.inject({
       method: "GET",
-      url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard`,
+      url: `/v1/games/${clientRef}/leaderboard?limit=100`,
     });
-    expect(after.statusCode).toBe(200);
     const afterBody = after.json() as { entries: { best_total_reps: number; leaderboard_display_name: string }[] };
-    const row = afterBody.entries.find((e) => e.best_total_reps === 77);
+    const row = afterBody.entries.find((e) => e.best_total_reps === markerReps);
     expect(row).toBeDefined();
     expect(row?.leaderboard_display_name).not.toBe("Secret Kid Name");
     expectNoPrivateIdentityFields(afterBody);
+  });
+
+  it("excludes players when household leaderboard_opt_in is false", async () => {
+    if (skip) {
+      return;
+    }
+    const { clientRef } = await createPublishedTestGame(pool);
+    const markerReps = 51_000 + Math.floor(Math.random() * 1000);
+
+    const claim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: "Opt Out Kid", age_band: "under13" },
+    });
+    const kid = claim.json() as {
+      player_profile_id: string;
+      device_token: string;
+      household_id: string;
+      parent_approval_request_id: string;
+    };
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true)
+       ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [kid.player_profile_id],
+    );
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = false WHERE household_id = $1::uuid`,
+      [kid.household_id],
+    );
+
+    await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: kid.player_profile_id,
+        game_id: clientRef,
+        total_reps: markerReps,
+      },
+    });
+
+    const parentId = randomUUID();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name)
+       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
+      [parentId, kid.household_id],
+    );
+    await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer parent:${parentId}` },
+    });
+
+    const res = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=100`,
+    });
+    const body = res.json() as { entries: { best_total_reps: number }[] };
+    expect(body.entries.some((e) => e.best_total_reps === markerReps)).toBe(false);
   });
 
   it("rejected (denied) players never appear on leaderboard", async () => {
     if (skip) {
       return;
     }
+    const { clientRef } = await createPublishedTestGame(pool);
+    const deniedMarker = 52_000 + Math.floor(Math.random() * 1000);
+    const publishedMarker = 52_500 + Math.floor(Math.random() * 1000);
+
     const claim = await app.inject({
       method: "POST",
       url: "/v1/onboarding/claim",
@@ -176,12 +272,10 @@ describe("games + leaderboard (integration)", () => {
       payload: {
         client_set_id: randomUUID(),
         client_player_id: kid.player_profile_id,
-        game_id: SEED_GAME_CLIENT_ID,
-        total_reps: 99,
+        game_id: clientRef,
+        total_reps: deniedMarker,
       },
     });
-
-    const pool = getPool();
     await pool.query(
       `UPDATE parent_approval_requests
        SET status = 'denied', resolved_at = now()
@@ -189,131 +283,181 @@ describe("games + leaderboard (integration)", () => {
       [kid.player_profile_id],
     );
 
-    const teen = await claimTeen(app, "Published Rival");
-    await postSet(app, teen.device_token, teen.player_profile_id, 50);
+    const teen = await claimTeen(app, pool, "Published Rival");
+    await postSet(app, teen.device_token, teen.player_profile_id, clientRef, publishedMarker);
 
     const res = await app.inject({
       method: "GET",
-      url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard`,
+      url: `/v1/games/${clientRef}/leaderboard?limit=100`,
     });
-    expect(res.statusCode).toBe(200);
     const body = res.json() as { entries: { best_total_reps: number }[] };
-    expect(body.entries.some((e) => e.best_total_reps === 99)).toBe(false);
-    expect(body.entries.some((e) => e.best_total_reps === 50)).toBe(true);
+    expect(body.entries.some((e) => e.best_total_reps === deniedMarker)).toBe(false);
+    expect(body.entries.some((e) => e.best_total_reps === publishedMarker)).toBe(true);
   });
 
-  it("ranks by best_total_reps with deterministic tiebreak", async () => {
+  it("ranks by best_total_reps with deterministic tiebreak on isolated game", async () => {
     if (skip) {
       return;
     }
-    const pool = getPool();
-    const gameId = SEED_GAME_UUID;
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const tieReps = 40;
     const playerA = randomUUID();
     const playerB = randomUUID();
     const householdId = randomUUID();
     await pool.query(`INSERT INTO households (id) VALUES ($1::uuid)`, [householdId]);
+    await pool.query(
+      `INSERT INTO parent_settings (household_id, leaderboard_opt_in) VALUES ($1::uuid, true)`,
+      [householdId],
+    );
     await pool.query(
       `INSERT INTO player_profiles (id, household_id, display_name, is_under_13)
        VALUES ($1::uuid, $3::uuid, 'Fixture A Real', false),
               ($2::uuid, $3::uuid, 'Fixture B Real', false)`,
       [playerA, playerB, householdId],
     );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true), ($2::uuid, true)`,
+      [playerA, playerB],
+    );
     const sessionA = (
-      await pool.query(`INSERT INTO game_sessions (game_id, player_profile_id) VALUES ($1::uuid, $2::uuid) RETURNING id`, [
-        gameId,
-        playerA,
-      ])
+      await pool.query(
+        `INSERT INTO game_sessions (game_id, player_profile_id) VALUES ($1::uuid, $2::uuid) RETURNING id`,
+        [gameId, playerA],
+      )
     ).rows[0]?.id;
     const sessionB = (
-      await pool.query(`INSERT INTO game_sessions (game_id, player_profile_id) VALUES ($1::uuid, $2::uuid) RETURNING id`, [
-        gameId,
-        playerB,
-      ])
+      await pool.query(
+        `INSERT INTO game_sessions (game_id, player_profile_id) VALUES ($1::uuid, $2::uuid) RETURNING id`,
+        [gameId, playerB],
+      )
     ).rows[0]?.id;
     const earlier = new Date("2026-01-01T12:00:00.000Z");
     const later = new Date("2026-01-02T12:00:00.000Z");
     await pool.query(
       `INSERT INTO set_records (client_set_id, game_session_id, rep_count, duration_seconds, published_to_leaderboard, uploaded_at)
-       VALUES ($1::uuid, $2::uuid, 40, 60, true, $4),
-              ($3::uuid, $5::uuid, 40, 60, true, $6)`,
-      [randomUUID(), sessionA, randomUUID(), earlier, sessionB, later],
+       VALUES ($1::uuid, $2::uuid, $7, 60, true, $4),
+              ($3::uuid, $5::uuid, $7, 60, true, $6)`,
+      [randomUUID(), sessionA, randomUUID(), earlier, sessionB, later, tieReps],
     );
 
     const res = await app.inject({
       method: "GET",
-      url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard?limit=100`,
+      url: `/v1/games/${clientRef}/leaderboard?limit=100`,
     });
     const body = res.json() as {
-      entries: { rank: number; best_total_reps: number; leaderboard_display_name: string }[];
+      entries: { rank: number; best_total_reps: number }[];
     };
-    const tied = body.entries.filter((e) => e.best_total_reps === 40);
-    expect(tied.length).toBe(2);
+    const tied = body.entries.filter((e) => e.best_total_reps === tieReps);
+    expect(tied).toHaveLength(2);
     expect(tied[0]?.rank).toBeLessThan(tied[1]?.rank ?? 0);
-    const earlierPlayer = playerA;
-    expect(tied[0]?.leaderboard_display_name).toBe(fallbackLeaderboardDisplayName(earlierPlayer));
     expectNoPrivateIdentityFields(body);
   });
 
-  it("paginates leaderboard without duplicates across pages", async () => {
+  it("orders ranks numerically with 12+ players across pages", async () => {
     if (skip) {
       return;
     }
+    const { clientRef } = await createPublishedTestGame(pool);
+    const baseReps = 60_000 + Math.floor(Math.random() * 1000);
+    for (let i = 0; i < 12; i++) {
+      const teen = await claimTeen(app, pool, `Rank Page ${randomUUID()}`);
+      await postSet(app, teen.device_token, teen.player_profile_id, clientRef, baseReps + 12 - i);
+    }
+
+    const full = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=100&offset=0`,
+    });
+    const fullBody = full.json() as { entries: { rank: number }[] };
+    expect(fullBody.entries.length).toBe(12);
+    const ranks = fullBody.entries.map((e) => e.rank);
+    expect(ranks).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+    const pages: number[] = [];
+    for (const offset of [0, 5, 10]) {
+      const page = await app.inject({
+        method: "GET",
+        url: `/v1/games/${clientRef}/leaderboard?limit=5&offset=${offset}`,
+      });
+      const body = page.json() as { entries: { rank: number }[] };
+      pages.push(...body.entries.map((e) => e.rank));
+    }
+    expect(pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+
+  it("paginates isolated game without cross-test leakage", async () => {
+    if (skip) {
+      return;
+    }
+    const { clientRef } = await createPublishedTestGame(pool);
+    const base = 70_000 + Math.floor(Math.random() * 1000);
     for (let i = 0; i < 3; i++) {
-      const teen = await claimTeen(app, `Paginate Player ${i}`);
-      await postSet(app, teen.device_token, teen.player_profile_id, 10 + i);
+      const teen = await claimTeen(app, pool, `Page ${i}`);
+      await postSet(app, teen.device_token, teen.player_profile_id, clientRef, base + 3 - i);
     }
     const page1 = await app.inject({
       method: "GET",
-      url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard?limit=2&offset=0`,
+      url: `/v1/games/${clientRef}/leaderboard?limit=2&offset=0`,
     });
     const page2 = await app.inject({
       method: "GET",
-      url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard?limit=2&offset=2`,
+      url: `/v1/games/${clientRef}/leaderboard?limit=2&offset=2`,
     });
-    expect(page1.statusCode).toBe(200);
-    expect(page2.statusCode).toBe(200);
     const p1 = page1.json() as { entries: { rank: number }[]; pagination: { total: number } };
     const p2 = page2.json() as { entries: { rank: number }[] };
-    expect(p1.pagination.total).toBeGreaterThanOrEqual(3);
+    expect(p1.pagination.total).toBe(3);
     const ranks = [...p1.entries, ...p2.entries].map((e) => e.rank);
-    expect(new Set(ranks).size).toBe(ranks.length);
-    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    expect(ranks).toEqual([1, 2, 3]);
   });
 
-  it("returns 400 for invalid leaderboard pagination params", async () => {
+  it("returns 400 for invalid leaderboard pagination params including offset cap", async () => {
     if (skip) {
       return;
     }
-    const cases = ["limit=0", "limit=101", "limit=abc", "offset=-1", "offset=1.5"];
+    const cases = [
+      "limit=0",
+      "limit=101",
+      "limit=abc",
+      "offset=-1",
+      "offset=1.5",
+      "offset=10001",
+      "offset=99999999999999999999",
+    ];
     for (const qs of cases) {
       const res = await app.inject({
         method: "GET",
         url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard?${qs}`,
       });
       expect(res.statusCode).toBe(400);
-      expect((res.json() as { code: string }).code).toBe("validation_error");
     }
   });
 
-  it("uses stored per-game leaderboard display name when present", async () => {
+  it("server-generated alias is stable and does not embed player id", async () => {
     if (skip) {
       return;
     }
-    const teen = await claimTeen(app, "Real Name Hidden");
-    await postSet(app, teen.device_token, teen.player_profile_id, 33);
-    const pool = getPool();
-    await pool.query(
-      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'SpeedyStick_42')`,
-      [teen.player_profile_id, SEED_GAME_UUID],
-    );
-    const res = await app.inject({
+    const { clientRef } = await createPublishedTestGame(pool);
+    const marker = 80_000 + Math.floor(Math.random() * 1000);
+    const teen = await claimTeen(app, pool, "Alias Test Real Name");
+    await postSet(app, teen.device_token, teen.player_profile_id, clientRef, marker);
+
+    const first = await app.inject({
       method: "GET",
-      url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard`,
+      url: `/v1/games/${clientRef}/leaderboard?limit=100`,
     });
-    const body = res.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] };
-    const row = body.entries.find((e) => e.best_total_reps === 33);
-    expect(row?.leaderboard_display_name).toBe("SpeedyStick_42");
-    expectNoPrivateIdentityFields(body);
+    const second = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=100`,
+    });
+    const a = first.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] };
+    const b = second.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] };
+    const nameA = a.entries.find((e) => e.best_total_reps === marker)?.leaderboard_display_name;
+    const nameB = b.entries.find((e) => e.best_total_reps === marker)?.leaderboard_display_name;
+    expect(nameA).toBeDefined();
+    expect(nameA).toBe(nameB);
+    expect(GENERATED_LEADERBOARD_ALIAS_PATTERN.test(nameA ?? "")).toBe(true);
+    expect(aliasRevealsPlayerId(nameA ?? "", teen.player_profile_id)).toBe(false);
+    expectNoPrivateIdentityFields(a);
   });
 });

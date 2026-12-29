@@ -1,11 +1,12 @@
 import type { FastifyInstance } from "fastify";
 
-import { resolveLeaderboardDisplayName } from "../games/leaderboardDisplayName.js";
 import {
   LEADERBOARD_DEFAULT_LIMIT,
   LEADERBOARD_MAX_LIMIT,
+  LEADERBOARD_MAX_OFFSET,
   parseLeaderboardPagination,
 } from "../games/leaderboardPagination.js";
+import { rankPublishedLeaderboard } from "../games/leaderboardQuery.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { getPool } from "../db.js";
 import { ApiErrorCode, errorBody } from "../errors.js";
@@ -91,79 +92,14 @@ export async function registerGameRoutes(app: FastifyInstance): Promise<void> {
         return;
       }
 
-      const countResult = await pool.query<{ total: string }>(
-        `WITH player_best AS (
-           SELECT DISTINCT ON (gs.player_profile_id)
-                  gs.player_profile_id
-           FROM set_records sr
-           JOIN game_sessions gs ON gs.id = sr.game_session_id
-           WHERE gs.game_id = $1::uuid
-             AND sr.published_to_leaderboard = true
-           ORDER BY gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC
-         )
-         SELECT COUNT(*)::text AS total FROM player_best`,
-        [resolved.id],
-      );
-      const total = Number(countResult.rows[0]?.total ?? "0");
-
-      const rows = await pool.query<{
-        player_profile_id: string;
-        best_total_reps: number;
-        achieved_at: Date;
-        stored_display_name: string | null;
-        rank: string;
-      }>(
-        `WITH player_best AS (
-           SELECT DISTINCT ON (gs.player_profile_id)
-                  gs.player_profile_id,
-                  sr.rep_count AS best_total_reps,
-                  sr.uploaded_at AS achieved_at
-           FROM set_records sr
-           JOIN game_sessions gs ON gs.id = sr.game_session_id
-           WHERE gs.game_id = $1::uuid
-             AND sr.published_to_leaderboard = true
-           ORDER BY gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC
-         ),
-         ranked AS (
-           SELECT
-             pb.player_profile_id,
-             pb.best_total_reps,
-             pb.achieved_at,
-             pgl.display_name AS stored_display_name,
-             ROW_NUMBER() OVER (
-               ORDER BY pb.best_total_reps DESC, pb.achieved_at ASC, pb.player_profile_id ASC
-             ) AS rank
-           FROM player_best pb
-           LEFT JOIN player_game_leaderboard_names pgl
-             ON pgl.player_profile_id = pb.player_profile_id
-            AND pgl.game_id = $1::uuid
-         )
-         SELECT
-           player_profile_id::text,
-           best_total_reps,
-           achieved_at,
-           stored_display_name,
-           rank::text
-         FROM ranked
-         ORDER BY rank ASC
-         LIMIT $2 OFFSET $3`,
-        [resolved.id, limit, offset],
-      );
-
-      const entries = rows.rows.map((row) => ({
-        rank: Number(row.rank),
-        leaderboard_display_name: resolveLeaderboardDisplayName(
-          row.player_profile_id,
-          row.stored_display_name,
-        ),
-        best_total_reps: row.best_total_reps,
-      }));
+      const { entries, total } = await rankPublishedLeaderboard(pool, resolved.id, { limit, offset });
 
       void reply.send({
         game_id: resolved.id,
         ranking: {
           metric: "best_total_reps",
           tiebreak: ["earlier_achieved_at", "player_profile_id_asc"],
+          requires_leaderboard_opt_in: true,
         },
         pagination: {
           limit,
@@ -171,8 +107,13 @@ export async function registerGameRoutes(app: FastifyInstance): Promise<void> {
           total,
           default_limit: LEADERBOARD_DEFAULT_LIMIT,
           max_limit: LEADERBOARD_MAX_LIMIT,
+          max_offset: LEADERBOARD_MAX_OFFSET,
         },
-        entries,
+        entries: entries.map((row) => ({
+          rank: row.rank,
+          leaderboard_display_name: row.leaderboard_display_name,
+          best_total_reps: row.best_total_reps,
+        })),
       });
     } catch {
       void reply.status(503).send(errorBody(ApiErrorCode.internal, "Leaderboard unavailable"));

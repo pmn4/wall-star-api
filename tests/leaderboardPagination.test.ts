@@ -11,9 +11,10 @@ describe("parseLeaderboardPagination", () => {
     }
   });
 
-  it("rejects invalid limit", () => {
+  it("rejects invalid limit and offset", () => {
     expect(parseLeaderboardPagination({ limit: "nope" }).ok).toBe(false);
     expect(parseLeaderboardPagination({ limit: 0 }).ok).toBe(false);
     expect(parseLeaderboardPagination({ limit: 500 }).ok).toBe(false);
+    expect(parseLeaderboardPagination({ offset: 10_001 }).ok).toBe(false);
   });
 });

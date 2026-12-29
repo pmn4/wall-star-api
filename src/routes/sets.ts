@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
 import { parseUuid, requireDevicePrincipal } from "../auth/deviceToken.js";
+import { ensureLeaderboardAlias } from "../games/leaderboardAlias.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
@@ -145,6 +146,8 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
         principal.playerProfileId,
         setRow?.published_to_leaderboard ?? false,
       );
+
+      await ensureLeaderboardAlias(pool, principal.playerProfileId, gameId);
 
       void reply.status(201).send({
         id: setRow?.id,

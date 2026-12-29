@@ -2,6 +2,7 @@
 
 export const LEADERBOARD_DEFAULT_LIMIT = 25;
 export const LEADERBOARD_MAX_LIMIT = 100;
+export const LEADERBOARD_MAX_OFFSET = 10_000;
 
 export type LeaderboardPagination = {
   limit: number;
@@ -52,6 +53,9 @@ export function parseLeaderboardPagination(
   }
   if (offset < 0) {
     return { ok: false, message: "offset must be non-negative" };
+  }
+  if (offset > LEADERBOARD_MAX_OFFSET) {
+    return { ok: false, message: `offset must be at most ${LEADERBOARD_MAX_OFFSET}` };
   }
 
   return { ok: true, value: { limit, offset } };
