@@ -539,8 +539,8 @@ describe("communities (integration)", () => {
     const populatedSlugs: string[] = [];
     try {
       const first = await createIsolatedCommunityWithGame(pool);
-      await populateCommunityForListQueryGuard(first);
       armedGameIds.push(first.gameId);
+      await populateCommunityForListQueryGuard(first);
       populatedSlugs.push(first.slug);
 
       const afterOnePopulated = await countQueriesDuring(async () => {
@@ -554,8 +554,8 @@ describe("communities (integration)", () => {
 
       for (let i = 0; i < 4; i++) {
         const isolated = await createIsolatedCommunityWithGame(pool);
-        await populateCommunityForListQueryGuard(isolated);
         armedGameIds.push(isolated.gameId);
+        await populateCommunityForListQueryGuard(isolated);
         populatedSlugs.push(isolated.slug);
       }
       const afterFivePopulated = await countQueriesDuring(async () => {
