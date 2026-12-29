@@ -83,8 +83,10 @@ Server maps `game_id` string to Postgres `games.client_game_id` or `slug` (seed:
 
 ## Bootstrap (optional catalog refresh)
 
-- **HTTP:** `GET /v1/bootstrap`
-- iOS `APIBootstrapService` can merge `catalog.games` into local `GameDefinition` titles; full shape still differs from rich `SeedData` leaderboards (local-only until games API ships).
+- **HTTP:** `GET /v1/bootstrap` (no `Authorization`)
+- Each `catalog.games[]` item includes `client_game_id`, `participant_count`, `current_leader` (`display_name`, `rep_count` or `null`), and nested `routine.phases`.
+- Leader `display_name` is `player_game_leaderboard_names.display_name` (stored alias). No claim name; players without an alias row are omitted from lobby stats.
+- `participant_count` / `current_leader` use the same eligibility as `GET /v1/games/:gameId/leaderboard`: published sets, household `leaderboard_opt_in`, player `show_on_leaderboard`.
 
 ## Onboarding (MVP, not wired to UI yet)
 
