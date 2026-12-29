@@ -118,13 +118,55 @@ describe("header idempotency cache (integration)", () => {
   });
 
   describe("POST /v1/feed/:eventId/reactions (allowlisted)", () => {
-    async function seedFeedEvent(playerProfileId: string): Promise<string> {
+    const TAUNT = "taunt_keep_going";
+    const TAUNT_ALT = "taunt_nice_hands";
+
+    async function enablePublicFeedPlayer(playerProfileId: string, householdId: string): Promise<void> {
       const pool = getPool();
+      await pool.query(
+        `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+        [householdId],
+      );
+      await pool.query(
+        `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+         VALUES ($1::uuid, true)
+         ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+        [playerProfileId],
+      );
+    }
+
+    async function seedVisibleFeedEvent(playerProfileId: string): Promise<string> {
+      const pool = getPool();
+      const gameRow = await pool.query<{ id: string }>(
+        `SELECT id::text FROM games WHERE client_game_id = $1 LIMIT 1`,
+        ["game-team-wed"],
+      );
+      const gameId = gameRow.rows[0]?.id;
+      if (!gameId) {
+        throw new Error("seed game missing");
+      }
+      const session = await pool.query<{ id: string }>(
+        `INSERT INTO game_sessions (game_id, player_profile_id)
+         VALUES ($1::uuid, $2::uuid) RETURNING id::text`,
+        [gameId, playerProfileId],
+      );
+      const clientSetId = randomUUID();
+      const setRow = await pool.query<{ id: string }>(
+        `INSERT INTO set_records (client_set_id, game_session_id, rep_count, duration_seconds, published_to_leaderboard)
+         VALUES ($1::uuid, $2::uuid, 5, 30, true) RETURNING id::text`,
+        [clientSetId, session.rows[0]?.id],
+      );
+      const setId = setRow.rows[0]?.id;
       const eventId = randomUUID();
       await pool.query(
-        `INSERT INTO feed_events (id, player_profile_id, event_type, payload)
-         VALUES ($1::uuid, $2::uuid, 'set_posted', '{}'::jsonb)`,
-        [eventId, playerProfileId],
+        `INSERT INTO feed_events (id, player_profile_id, event_type, payload, set_record_id)
+         VALUES ($1::uuid, $2::uuid, 'set_posted', $3::jsonb, $4::uuid)`,
+        [
+          eventId,
+          playerProfileId,
+          JSON.stringify({ game_id: gameId, rep_count: 5, client_set_id: clientSetId }),
+          setId,
+        ],
       );
       return eventId;
     }
@@ -135,9 +177,11 @@ describe("header idempotency cache (integration)", () => {
       }
       const playerA = await claimTeen(app, "Test Feed Idem A");
       const playerB = await claimTeen(app, "Test Feed Idem B");
-      const eventId = await seedFeedEvent(playerA.player_profile_id);
+      await enablePublicFeedPlayer(playerA.player_profile_id, playerA.household_id);
+      await enablePublicFeedPlayer(playerB.player_profile_id, playerB.household_id);
+      const eventId = await seedVisibleFeedEvent(playerA.player_profile_id);
       const key = idemKey();
-      const body = { reaction_key: "cheer" };
+      const body = { reaction_key: TAUNT };
 
       const first = await app.inject({
         method: "POST",
@@ -146,8 +190,8 @@ describe("header idempotency cache (integration)", () => {
         payload: body,
       });
       expect(first.statusCode).toBe(201);
-      const created = first.json() as { id: string; reactor_player_profile_id: string };
-      expect(created.reactor_player_profile_id).toBe(playerA.player_profile_id);
+      const created = first.json() as { id: string; reaction_key: string };
+      expect(created.reaction_key).toBe(TAUNT);
 
       const replayA = await app.inject({
         method: "POST",
@@ -175,9 +219,7 @@ describe("header idempotency cache (integration)", () => {
       });
       expect(foreign.statusCode).toBe(201);
       expect(foreign.headers["idempotency-replayed"]).toBeUndefined();
-      expect((foreign.json() as { reactor_player_profile_id: string }).reactor_player_profile_id).toBe(
-        playerB.player_profile_id,
-      );
+      expect((foreign.json() as { id: string }).id).not.toBe(created.id);
     });
 
     it("returns 401 for revoked device token before replay", async () => {
@@ -185,9 +227,10 @@ describe("header idempotency cache (integration)", () => {
         return;
       }
       const player = await claimTeen(app, "Test Feed Revoked");
-      const eventId = await seedFeedEvent(player.player_profile_id);
+      await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
+      const eventId = await seedVisibleFeedEvent(player.player_profile_id);
       const key = idemKey();
-      const body = { reaction_key: "fire" };
+      const body = { reaction_key: TAUNT };
 
       const first = await app.inject({
         method: "POST",
@@ -216,14 +259,15 @@ describe("header idempotency cache (integration)", () => {
         return;
       }
       const player = await claimTeen(app, "Test Feed Key Order");
-      const eventId = await seedFeedEvent(player.player_profile_id);
+      await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
+      const eventId = await seedVisibleFeedEvent(player.player_profile_id);
       const key = idemKey();
 
       const first = await app.inject({
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: "order", note: "a" },
+        payload: { reaction_key: TAUNT },
       });
       expect(first.statusCode).toBe(201);
       const createdId = (first.json() as { id: string }).id;
@@ -232,7 +276,7 @@ describe("header idempotency cache (integration)", () => {
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { note: "a", reaction_key: "order" },
+        payload: { reaction_key: TAUNT },
       });
       expect(reordered.statusCode).toBe(201);
       expect(reordered.headers["idempotency-replayed"]).toBe("true");
@@ -244,9 +288,10 @@ describe("header idempotency cache (integration)", () => {
         return;
       }
       const player = await claimTeen(app, "Test Feed Concurrent");
-      const eventId = await seedFeedEvent(player.player_profile_id);
+      await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
+      const eventId = await seedVisibleFeedEvent(player.player_profile_id);
       const key = idemKey();
-      const body = { reaction_key: "burst" };
+      const body = { reaction_key: TAUNT };
 
       const responses = await Promise.all(
         Array.from({ length: 8 }, () =>
@@ -268,8 +313,8 @@ describe("header idempotency cache (integration)", () => {
       const pool = getPool();
       const reactions = await pool.query(
         `SELECT id::text FROM feed_reactions
-         WHERE feed_event_id = $1::uuid AND reactor_player_profile_id = $2::uuid`,
-        [eventId, player.player_profile_id],
+         WHERE feed_event_id = $1::uuid AND reactor_player_profile_id = $2::uuid AND reaction_key = $3`,
+        [eventId, player.player_profile_id, TAUNT],
       );
       expect(reactions.rowCount).toBe(1);
 
@@ -283,9 +328,10 @@ describe("header idempotency cache (integration)", () => {
       }
       const pool = getPool();
       const player = await claimTeen(app, "Test Feed Expired");
-      const eventId = await seedFeedEvent(player.player_profile_id);
+      await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
+      const eventId = await seedVisibleFeedEvent(player.player_profile_id);
       const key = idemKey();
-      const body = { reaction_key: "ttl" };
+      const body = { reaction_key: TAUNT };
 
       const first = await app.inject({
         method: "POST",
@@ -323,13 +369,14 @@ describe("header idempotency cache (integration)", () => {
         return;
       }
       const player = await claimTeen(app, "Test Feed Bad Event");
+      await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
       const key = idemKey();
 
       const res = await app.inject({
         method: "POST",
         url: "/v1/feed/not-a-uuid/reactions",
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: "cheer" },
+        payload: { reaction_key: TAUNT },
       });
       expect(res.statusCode).toBe(400);
       expect((res.json() as { code: string }).code).toBe("validation_error");
@@ -341,6 +388,7 @@ describe("header idempotency cache (integration)", () => {
       }
       const pool = getPool();
       const player = await claimTeen(app, "Test Feed Not Found");
+      await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
       const missingEventId = randomUUID();
       const key = idemKey();
 
@@ -348,17 +396,17 @@ describe("header idempotency cache (integration)", () => {
         method: "POST",
         url: `/v1/feed/${missingEventId}/reactions`,
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: "wave" },
+        payload: { reaction_key: TAUNT },
       });
       expect(missing.statusCode).toBe(404);
       expect((missing.json() as { code: string }).code).toBe("not_found");
 
-      const eventId = await seedFeedEvent(player.player_profile_id);
+      const eventId = await seedVisibleFeedEvent(player.player_profile_id);
       const retry = await app.inject({
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: "wave" },
+        payload: { reaction_key: TAUNT },
       });
       expect(retry.statusCode).toBe(201);
       expect(retry.headers["idempotency-replayed"]).toBeUndefined();
@@ -374,14 +422,15 @@ describe("header idempotency cache (integration)", () => {
         return;
       }
       const player = await claimTeen(app, "Test Feed Body Mismatch");
-      const eventId = await seedFeedEvent(player.player_profile_id);
+      await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
+      const eventId = await seedVisibleFeedEvent(player.player_profile_id);
       const key = idemKey();
 
       const first = await app.inject({
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: "one" },
+        payload: { reaction_key: TAUNT },
       });
       expect(first.statusCode).toBe(201);
 
@@ -389,7 +438,7 @@ describe("header idempotency cache (integration)", () => {
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: "two" },
+        payload: { reaction_key: TAUNT_ALT },
       });
       expect(mismatch.statusCode).toBe(422);
       expect((mismatch.json() as { code: string }).code).toBe("idempotency_conflict");

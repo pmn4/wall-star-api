@@ -5,6 +5,7 @@ import { awardBadgesForPostedSet } from "../badges/awardBadges.js";
 import type { EarnedBadgePayload } from "../badges/types.js";
 import { ensureLeaderboardAlias } from "../games/leaderboardAlias.js";
 import { resolveSetUploadStatus, type SetUploadStatus } from "../setStatus.js";
+import { ensureFeedEventForPostedSet } from "../feed/writeFeedEvent.js";
 import { loadActivityStreak, loadPersonalBestForSet } from "./playerSetStats.js";
 
 export type SetUploadJsonPayload = {
@@ -51,6 +52,11 @@ export async function buildSetUploadPayload(params: BuildParams): Promise<SetUpl
         params.setRecordId,
         params.log,
       );
+      await ensureFeedEventForPostedSet(params.pool, params.playerProfileId, params.setRecordId, {
+        game_id: params.gameId,
+        rep_count: params.repCount,
+        client_set_id: params.clientSetId,
+      });
     }
   } else if (publishStatus === "posted") {
     newBadges = await awardBadgesForPostedSet(

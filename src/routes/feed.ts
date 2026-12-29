@@ -1,14 +1,58 @@
 import type { FastifyInstance } from "fastify";
 
 import { parseUuid, requireDevicePrincipal } from "../auth/deviceToken.js";
+import { listPublicFeed, resolveFeedListScope } from "../feed/feedQuery.js";
+import { parseReactionKey, upsertFeedReaction, type ReactionBody } from "../feed/reactions.js";
+import {
+  LEADERBOARD_DEFAULT_LIMIT,
+  LEADERBOARD_MAX_LIMIT,
+  LEADERBOARD_MAX_OFFSET,
+  parseLeaderboardPagination,
+} from "../games/leaderboardPagination.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
-
-type ReactionBody = {
-  reaction_key?: string;
-};
+import { publicReadRateLimit } from "../middleware/publicRateLimit.js";
 
 export async function registerFeedRoutes(app: FastifyInstance): Promise<void> {
+  app.get("/v1/feed", { config: { rateLimit: publicReadRateLimit() } }, async (request, reply) => {
+    const paginationResult = parseLeaderboardPagination(request.query as Record<string, unknown>);
+    if (!paginationResult.ok) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, paginationResult.message));
+      return;
+    }
+    const { limit, offset } = paginationResult.value;
+
+    const scope = await resolveFeedListScope(getPool(), request.query as Record<string, unknown>);
+    if (!scope.ok) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, scope.message));
+      return;
+    }
+
+    try {
+      const pool = getPool();
+      const { items, total } = await listPublicFeed(pool, {
+        gameId: scope.gameId,
+        communityId: scope.communityId,
+        limit,
+        offset,
+      });
+
+      void reply.send({
+        pagination: {
+          limit,
+          offset,
+          total,
+          default_limit: LEADERBOARD_DEFAULT_LIMIT,
+          max_limit: LEADERBOARD_MAX_LIMIT,
+          max_offset: LEADERBOARD_MAX_OFFSET,
+        },
+        items,
+      });
+    } catch {
+      void reply.status(503).send(errorBody(ApiErrorCode.internal, "Feed unavailable"));
+    }
+  });
+
   app.post(
     "/v1/feed/:eventId/reactions",
     {
@@ -39,39 +83,25 @@ export async function registerFeedRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send(errorBody(ApiErrorCode.validation, "eventId must be a UUID"));
       }
 
-      const body = (request.body ?? {}) as ReactionBody;
-      const reactionKey = body.reaction_key?.trim();
-      if (!reactionKey || typeof body.reaction_key === "number") {
-        return reply.status(400).send(errorBody(ApiErrorCode.validation, "reaction_key is required"));
+      let reactionKey: string;
+      try {
+        reactionKey = parseReactionKey((request.body ?? {}) as ReactionBody);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          return reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        }
+        throw err;
       }
 
-      const pool = getPool();
-      const eventRow = await pool.query(`SELECT id FROM feed_events WHERE id = $1::uuid LIMIT 1`, [
-        feedEventId,
-      ]);
-      if (!eventRow.rowCount) {
-        return reply.status(404).send(errorBody(ApiErrorCode.notFound, "Feed event not found"));
+      try {
+        const result = await upsertFeedReaction(getPool(), principal, feedEventId, reactionKey);
+        return reply.status(201).send(result);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          return reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        }
+        throw err;
       }
-
-      const inserted = await pool.query<{ id: string }>(
-        `INSERT INTO feed_reactions (feed_event_id, reactor_player_profile_id, reaction_key)
-         VALUES ($1::uuid, $2::uuid, $3)
-         ON CONFLICT (feed_event_id, reactor_player_profile_id) DO UPDATE
-           SET reaction_key = EXCLUDED.reaction_key
-         RETURNING id::text`,
-        [feedEventId, principal.playerProfileId, reactionKey],
-      );
-      const reactionId = inserted.rows[0]?.id;
-      if (!reactionId) {
-        return reply.status(503).send(errorBody(ApiErrorCode.internal, "Reaction unavailable"));
-      }
-
-      return reply.status(201).send({
-        id: reactionId,
-        feed_event_id: feedEventId,
-        reaction_key: reactionKey,
-        reactor_player_profile_id: principal.playerProfileId,
-      });
     },
   );
 }
