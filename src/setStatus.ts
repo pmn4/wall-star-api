@@ -7,6 +7,21 @@ type PlayerApprovalRow = {
   approval_status: string | null;
 };
 
+export type OnboardingAccountState = "pending_parent_approval" | "approved";
+
+export function accountStateFromApproval(
+  isUnder13: boolean,
+  latestOnboardingApprovalStatus: string | null,
+): OnboardingAccountState {
+  if (!isUnder13) {
+    return "approved";
+  }
+  if (latestOnboardingApprovalStatus === "approved") {
+    return "approved";
+  }
+  return "pending_parent_approval";
+}
+
 async function loadPlayerApproval(playerProfileId: string): Promise<PlayerApprovalRow | null> {
   const pool = getPool();
   const result = await pool.query<PlayerApprovalRow>(
