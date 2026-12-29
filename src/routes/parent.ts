@@ -4,6 +4,7 @@ import {
   parseApprovalRequestId,
   requireParentPrincipal,
 } from "../../internal/privacy/parentRouteGuard.js";
+import { awardBadgesForPostedSet } from "../badges/awardBadges.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 
@@ -80,17 +81,22 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         [approvalId],
       );
 
-      await client.query(
+      const publishedSets = await client.query<{ id: string }>(
         `UPDATE set_records sr
          SET published_to_leaderboard = true
          FROM game_sessions gs
          WHERE gs.id = sr.game_session_id
            AND gs.player_profile_id = $1::uuid
-           AND sr.published_to_leaderboard = false`,
+           AND sr.published_to_leaderboard = false
+         RETURNING sr.id::text AS id`,
         [row.player_profile_id],
       );
 
       await client.query("COMMIT");
+
+      for (const published of publishedSets.rows) {
+        await awardBadgesForPostedSet(client, row.player_profile_id, published.id, request.log);
+      }
       void reply.send({
         id: row.id,
         status: "approved",

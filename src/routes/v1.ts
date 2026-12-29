@@ -72,5 +72,4 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
   registerStub(app, "GET", "/v1/feed");
   registerStub(app, "POST", "/v1/feed/:eventId/reactions");
   registerStub(app, "GET", "/v1/badges");
-  registerStub(app, "GET", "/v1/players/:playerId/badges");
 }

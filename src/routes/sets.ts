@@ -5,6 +5,7 @@ import { ensureLeaderboardAlias } from "../games/leaderboardAlias.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
+import { awardBadgesForPostedSet } from "../badges/awardBadges.js";
 import { resolveSetUploadStatus, shouldPublishSetOnCreate } from "../setStatus.js";
 
 type SetBody = {
@@ -86,11 +87,21 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
           return;
         }
         const status = await resolveSetUploadStatus(principal.playerProfileId, row.published_to_leaderboard);
+        const newBadges =
+          status === "posted"
+            ? await awardBadgesForPostedSet(
+                pool,
+                principal.playerProfileId,
+                row.id,
+                request.log,
+              )
+            : [];
         void reply.status(200).send({
           id: row.id,
           client_set_id: clientSetId,
           status,
           idempotent: true,
+          new_badges: newBadges,
         });
         return;
       }
@@ -137,6 +148,7 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
             drops: body.drops,
             routine_title: body.routine_title,
             client_player_id: body.client_player_id,
+            duration_client_provided: body.duration_seconds != null,
           }),
         ],
       );
@@ -149,11 +161,17 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
 
       await ensureLeaderboardAlias(pool, principal.playerProfileId, gameId);
 
+      const newBadges =
+        status === "posted" && setRow?.id
+          ? await awardBadgesForPostedSet(pool, principal.playerProfileId, setRow.id, request.log)
+          : [];
+
       void reply.status(201).send({
         id: setRow?.id,
         client_set_id: clientSetId,
         status,
         idempotent: false,
+        new_badges: newBadges,
       });
     } catch (err) {
       if (err instanceof ApiError) {

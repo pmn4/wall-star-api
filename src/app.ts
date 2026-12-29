@@ -4,6 +4,7 @@ import swaggerUi from "@fastify/swagger-ui";
 
 import { ApiError, errorBody, ApiErrorCode } from "./errors.js";
 import { registerIdempotency } from "./middleware/idempotency.js";
+import { registerBadgeRoutes } from "./routes/badges.js";
 import { registerBootstrapRoutes } from "./routes/bootstrap.js";
 import { registerGameRoutes } from "./routes/games.js";
 import { registerHealthRoutes } from "./routes/health.js";
@@ -46,6 +47,7 @@ export async function buildApp() {
   await registerGameRoutes(app);
   await registerInviteRoutes(app);
   await registerSetRoutes(app);
+  await registerBadgeRoutes(app);
   await registerOnboardingRoutes(app);
   await registerParentRoutes(app);
   await registerV1Routes(app);
