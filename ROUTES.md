@@ -38,7 +38,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 
 ## Headers
 
-- `Idempotency-Key` — recorded on mutating routes (stub persistence in `idempotency_keys`).
+- `Idempotency-Key` — opt-in response cache on allowlisted mutating routes only (`config.headerIdempotency`; see `docs/notes/idempotency.md`). Invite routes are not allowlisted.
 - `Authorization` — `POST /v1/sets`, squad join/leave, `GET|POST /v1/invites`, and `GET /v1/players/:playerId/badges` expect `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
 
 ## Errors

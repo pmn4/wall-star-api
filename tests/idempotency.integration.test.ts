@@ -74,9 +74,10 @@ describe("header idempotency cache (integration)", () => {
       method: "POST",
       url: "/v1/invites",
       headers: { "idempotency-key": key },
-      payload: { code: "WOLVES26" },
+      payload: { game_id: "game-team-wed", community_id: "a1111111-1111-4111-8111-111111111111" },
     });
-    expect(res.statusCode).toBe(501);
+    expect(res.statusCode).toBe(401);
+    expect(res.headers["idempotency-replayed"]).toBeUndefined();
     expect(await cacheRowCount(pool, key)).toBe(0);
   });
 

@@ -15,7 +15,13 @@ const ROUTER_ADDRESS = "10.0.0.1";
 const WOLVES_COMMUNITY_ID = "a1111111-1111-4111-8111-111111111111";
 const GAME_BEAT_THE_CLOCK_ID = "d4444444-4444-4444-8444-444444444444";
 
-const IDEMPOTENCY_SCOPE_TODO = "TODO: un-skip after idempotency player-scope PR merges to main";
+async function countIdempotencyRowsForInviteRoutes(pool: ReturnType<typeof getPool>): Promise<number> {
+  const res = await pool.query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM idempotency_keys
+     WHERE route LIKE '%/v1/invites%'`,
+  );
+  return Number(res.rows[0]?.count ?? 0);
+}
 
 describe("invite list/create + privacy (integration)", () => {
   let skip = true;
@@ -372,7 +378,41 @@ describe("invite list/create + privacy (integration)", () => {
     }
   });
 
-  it.skip(`${IDEMPOTENCY_SCOPE_TODO} — Idempotency-Key without token must not replay invite code`, async () => {
+  it("does not write idempotency_keys rows for invite create or retry", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const before = await countIdempotencyRowsForInviteRoutes(pool);
+    const owner = await teenClaim("Test Idem Cache Rows");
+    const idemKey = `idem-${randomUUID()}`;
+    const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
+    const create = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${owner.device_token}`, "idempotency-key": idemKey },
+      payload,
+    });
+    expect(create.statusCode).toBe(201);
+    expect(create.headers["idempotency-replayed"]).toBeUndefined();
+    expect(await countIdempotencyRowsForInviteRoutes(pool)).toBe(before);
+
+    const inviteId = (create.json() as { invite: { id: string } }).invite.id;
+    const retryKey = `idem-retry-${randomUUID()}`;
+    const retry = await app.inject({
+      method: "POST",
+      url: `/v1/invites/${inviteId}/retry`,
+      headers: { "idempotency-key": retryKey },
+    });
+    expect(retry.statusCode).toBe(200);
+    expect(retry.headers["idempotency-replayed"]).toBeUndefined();
+    expect(await countIdempotencyRowsForInviteRoutes(pool)).toBe(before);
+  });
+
+  it("does not replay invite create via Idempotency-Key without token or with another device token", async () => {
+    if (skip) {
+      return;
+    }
     const owner = await teenClaim("Test Idem Owner");
     const idemKey = `idem-${randomUUID()}`;
     const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
@@ -384,6 +424,7 @@ describe("invite list/create + privacy (integration)", () => {
     });
     expect(first.statusCode).toBe(201);
     const secretCode = (first.json() as { invite: { code: string } }).invite.code;
+    expect(first.headers["idempotency-replayed"]).toBeUndefined();
 
     const noAuth = await app.inject({
       method: "POST",
@@ -392,7 +433,8 @@ describe("invite list/create + privacy (integration)", () => {
       payload,
     });
     expect(noAuth.statusCode).toBe(401);
-    expect(noAuth.json()).not.toEqual(first.json());
+    expect(noAuth.headers["idempotency-replayed"]).toBeUndefined();
+    expect(JSON.stringify(noAuth.json())).not.toContain(secretCode);
 
     const other = await teenClaim("Test Idem Other");
     const otherRes = await app.inject({
@@ -402,10 +444,15 @@ describe("invite list/create + privacy (integration)", () => {
       payload,
     });
     expect(otherRes.statusCode).toBe(201);
-    expect((otherRes.json() as { invite: { code: string } }).invite.code).not.toBe(secretCode);
+    expect(otherRes.headers["idempotency-replayed"]).toBeUndefined();
+    const codeB = (otherRes.json() as { invite: { code: string } }).invite.code;
+    expect(codeB).not.toBe(secretCode);
   });
 
-  it.skip(`${IDEMPOTENCY_SCOPE_TODO} — revoked token must not replay invite code via Idempotency-Key`, async () => {
+  it("does not replay invite create via Idempotency-Key when the device token is revoked", async () => {
+    if (skip) {
+      return;
+    }
     const owner = await teenClaim("Test Revoked Idem");
     const idemKey = `idem-${randomUUID()}`;
     const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
@@ -415,6 +462,7 @@ describe("invite list/create + privacy (integration)", () => {
       headers: { authorization: `Bearer ${owner.device_token}`, "idempotency-key": idemKey },
       payload,
     });
+    expect(first.statusCode).toBe(201);
     const secretCode = (first.json() as { invite: { code: string } }).invite.code;
     const pool = getPool();
     await pool.query(`UPDATE device_credentials SET revoked_at = now() WHERE player_profile_id = $1::uuid`, [
@@ -428,7 +476,36 @@ describe("invite list/create + privacy (integration)", () => {
       payload,
     });
     expect(replay.statusCode).toBe(401);
+    expect(replay.headers["idempotency-replayed"]).toBeUndefined();
     expect(JSON.stringify(replay.json())).not.toContain(secretCode);
+  });
+
+  it("does not replay invite retry via Idempotency-Key on a repeat request", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const res = await pool.query<{ id: string }>(
+      `SELECT id::text FROM invites WHERE UPPER(code) = 'WOLVES26' LIMIT 1`,
+    );
+    const inviteId = res.rows[0]?.id;
+    expect(inviteId).toBeTruthy();
+    const idemKey = `idem-retry-${randomUUID()}`;
+    const first = await app.inject({
+      method: "POST",
+      url: `/v1/invites/${inviteId}/retry`,
+      headers: { "idempotency-key": idemKey },
+    });
+    expect(first.statusCode).toBe(200);
+    const body1 = first.json() as { invite: { code: string } };
+    const second = await app.inject({
+      method: "POST",
+      url: `/v1/invites/${inviteId}/retry`,
+      headers: { "idempotency-key": idemKey },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.headers["idempotency-replayed"]).toBeUndefined();
+    expect((second.json() as { invite: { code: string } }).invite.code).toBe(body1.invite.code);
   });
 
   it("returns 429 on invite create when per-IP limit is exceeded", async () => {

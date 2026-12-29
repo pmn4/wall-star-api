@@ -19,4 +19,4 @@ An invite is unavailable when `expires_at <= now()` (inclusive), `max_uses = 0`,
 
 ## Idempotency-Key
 
-`POST /v1/invites` is **not** exempt from global `Idempotency-Key` middleware on `main` today. A separate PR will scope or skip header idempotency for device-auth routes.
+Invite routes (`POST /v1/invites`, `POST /v1/invites/:id/retry`, and `GET /v1/invites/resolve/:code`) do **not** set `config.headerIdempotency`. The middleware ignores the header on those paths: no cache rows and no replayed invite payloads (including `code`).
