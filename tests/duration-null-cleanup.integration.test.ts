@@ -11,15 +11,34 @@ const execFileAsync = promisify(execFile);
 const SCRIPT = "scripts/data/2026-12-duration-null-cleanup.ts";
 const REPO_ROOT = new URL("..", import.meta.url).pathname;
 
-async function runCleanupScript(args: string[] = []): Promise<string> {
-  const { stdout } = await execFileAsync(
-    "npx",
-    ["tsx", SCRIPT, ...args],
-  {
+async function runCleanupScript(
+  args: string[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
+  const { stdout } = await execFileAsync("npx", ["tsx", SCRIPT, ...args], {
     cwd: REPO_ROOT,
-    env: process.env,
+    env,
   });
   return stdout;
+}
+
+async function runCleanupScriptExpectFailure(
+  args: string[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ stdout: string; stderr: string }> {
+  try {
+    const { stdout } = await execFileAsync("npx", ["tsx", SCRIPT, ...args], {
+      cwd: REPO_ROOT,
+      env,
+    });
+    throw new Error(`expected failure but succeeded: ${stdout}`);
+  } catch (err: unknown) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    return {
+      stdout: e.stdout ?? "",
+      stderr: e.stderr ?? "",
+    };
+  }
 }
 
 describe("duration null cleanup script (integration)", () => {
@@ -131,6 +150,15 @@ describe("duration null cleanup script (integration)", () => {
     return row.rows[0]?.duration_seconds ?? null;
   }
 
+  async function backupExists(id: string): Promise<boolean> {
+    const pool = getPool();
+    const row = await pool.query<{ c: number }>(
+      `SELECT COUNT(*)::int AS c FROM set_records_duration_cleanup_backup WHERE set_record_id = $1::uuid`,
+      [id],
+    );
+    return (row.rows[0]?.c ?? 0) > 0;
+  }
+
   it("dry run reports counts and changes no rows", async () => {
     if (skip) {
       return;
@@ -163,9 +191,77 @@ describe("duration null cleanup script (integration)", () => {
     const revert1 = await runCleanupScript(["--revert"]);
     expect(revert1).toMatch(/rows_restored=1/);
     expect(await durationFor(flagFalseId)).toBe(60);
+    expect(await backupExists(flagFalseId)).toBe(false);
 
     const revert2 = await runCleanupScript(["--revert"]);
     expect(revert2).toMatch(/rows_restored=0/);
     expect(await durationFor(flagFalseId)).toBe(60);
+  });
+
+  it("revert does not overwrite duration changed after apply", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    await runCleanupScript(["--apply"]);
+    expect(await durationFor(flagFalseId)).toBeNull();
+
+    await pool.query(`UPDATE set_records SET duration_seconds = 45 WHERE id = $1::uuid`, [flagFalseId]);
+    expect(await durationFor(flagFalseId)).toBe(45);
+
+    const revertOut = await runCleanupScript(["--revert"]);
+    expect(revertOut).toMatch(/rows_restored=0/);
+    expect(await durationFor(flagFalseId)).toBe(45);
+
+    await pool.query(
+      `UPDATE set_records SET duration_seconds = 60, metadata = '{"duration_client_provided": false}'::jsonb
+       WHERE id = $1::uuid`,
+      [flagFalseId],
+    );
+    await pool.query(
+      `DELETE FROM set_records_duration_cleanup_backup WHERE set_record_id = $1::uuid`,
+      [flagFalseId],
+    );
+  });
+
+  it("revert removes backup rows when set_record was deleted", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const orphanClientSetId = randomUUID();
+    const orphanId = (
+      await pool.query<{ id: string }>(
+        `INSERT INTO set_records (
+           client_set_id, game_session_id, rep_count, duration_seconds, metadata
+         ) VALUES ($1::uuid, $2::uuid, 1, 60, '{"duration_client_provided": false}'::jsonb)
+         RETURNING id::text AS id`,
+        [orphanClientSetId, sessionId],
+      )
+    ).rows[0]?.id;
+    expect(orphanId).toBeTruthy();
+
+    await runCleanupScript(["--apply"]);
+    expect(await backupExists(orphanId!)).toBe(true);
+
+    await pool.query(`DELETE FROM set_records WHERE id = $1::uuid`, [orphanId]);
+    await runCleanupScript(["--revert"]);
+    expect(await backupExists(orphanId!)).toBe(false);
+  });
+
+  it("connection errors do not print host user or database name", async () => {
+    const secretUser = "cleanup_test_user_x7k";
+    const secretHost = "cleanup-test-host.invalid";
+    const secretDb = "cleanup_test_db_x7k";
+    const url = `postgres://${secretUser}:secret@${secretHost}:5432/${secretDb}`;
+    const { stdout, stderr } = await runCleanupScriptExpectFailure([], {
+      ...process.env,
+      DATABASE_URL: url,
+    });
+    const combined = `${stdout}${stderr}`;
+    expect(combined).not.toContain(secretHost);
+    expect(combined).not.toContain(secretUser);
+    expect(combined).not.toContain(secretDb);
+    expect(stderr.trim()).toMatch(/^database error \(code=.+\)$/);
   });
 });

@@ -43,6 +43,20 @@ function requireDatabaseUrl(): string {
   return url;
 }
 
+/** Avoid printing connection strings or host/user/db from driver errors. */
+export function formatDatabaseFailure(err: unknown): string {
+  if (err instanceof Error) {
+    if (err.message === "DATABASE_URL is required" || err.message === "Use only one of --apply or --revert") {
+      return err.message;
+    }
+  }
+  const code =
+    err && typeof err === "object" && "code" in err && typeof (err as { code: unknown }).code === "string"
+      ? (err as { code: string }).code
+      : "unknown";
+  return `database error (code=${code})`;
+}
+
 async function ensureBackupTable(client: pg.PoolClient): Promise<void> {
   await client.query(`
     CREATE TABLE IF NOT EXISTS ${BACKUP_TABLE} (
@@ -68,21 +82,38 @@ async function applyCleanup(client: pg.PoolClient): Promise<void> {
   await ensureBackupTable(client);
   await client.query("BEGIN");
   try {
-    const backed = await client.query(
-      `INSERT INTO ${BACKUP_TABLE} (set_record_id, old_duration_seconds, cleaned_at)
-       SELECT id, duration_seconds, now()
+    const locked = await client.query<{ id: string }>(
+      `SELECT id::text AS id
        FROM set_records
        WHERE ${CLEAN_WHERE}
-       ON CONFLICT (set_record_id) DO UPDATE SET
-         old_duration_seconds = EXCLUDED.old_duration_seconds,
-         cleaned_at = EXCLUDED.cleaned_at`,
+       FOR UPDATE`,
     );
-    const updated = await client.query(
-      `UPDATE set_records SET duration_seconds = NULL WHERE ${CLEAN_WHERE}`,
-    );
+    const ids = locked.rows.map((row) => row.id);
+    let backedCount = 0;
+    let updatedCount = 0;
+    if (ids.length > 0) {
+      const backed = await client.query(
+        `INSERT INTO ${BACKUP_TABLE} (set_record_id, old_duration_seconds, cleaned_at)
+         SELECT id, duration_seconds, now()
+         FROM set_records
+         WHERE id = ANY($1::uuid[])
+         ON CONFLICT (set_record_id) DO UPDATE SET
+           old_duration_seconds = EXCLUDED.old_duration_seconds,
+           cleaned_at = EXCLUDED.cleaned_at`,
+        [ids],
+      );
+      backedCount = backed.rowCount ?? 0;
+      const updated = await client.query(
+        `UPDATE set_records SET duration_seconds = NULL
+         WHERE id = ANY($1::uuid[])
+           AND ${CLEAN_WHERE}`,
+        [ids],
+      );
+      updatedCount = updated.rowCount ?? 0;
+    }
     await client.query("COMMIT");
-    process.stdout.write(`rows_backed_up=${String(backed.rowCount ?? 0)}\n`);
-    process.stdout.write(`rows_updated=${String(updated.rowCount ?? 0)}\n`);
+    process.stdout.write(`rows_backed_up=${String(backedCount)}\n`);
+    process.stdout.write(`rows_updated=${String(updatedCount)}\n`);
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -91,14 +122,35 @@ async function applyCleanup(client: pg.PoolClient): Promise<void> {
 
 async function revertCleanup(client: pg.PoolClient): Promise<void> {
   await ensureBackupTable(client);
-  const restored = await client.query(
-    `UPDATE set_records AS sr
-     SET duration_seconds = b.old_duration_seconds
-     FROM ${BACKUP_TABLE} AS b
-     WHERE sr.id = b.set_record_id
-       AND sr.duration_seconds IS DISTINCT FROM b.old_duration_seconds`,
-  );
-  process.stdout.write(`rows_restored=${String(restored.rowCount ?? 0)}\n`);
+  await client.query("BEGIN");
+  try {
+    const restored = await client.query<{ id: string }>(
+      `UPDATE set_records AS sr
+       SET duration_seconds = b.old_duration_seconds
+       FROM ${BACKUP_TABLE} AS b
+       WHERE sr.id = b.set_record_id
+         AND sr.duration_seconds IS NULL
+       RETURNING sr.id::text AS id`,
+    );
+    const restoredIds = restored.rows.map((row) => row.id);
+    if (restoredIds.length > 0) {
+      await client.query(
+        `DELETE FROM ${BACKUP_TABLE} WHERE set_record_id = ANY($1::uuid[])`,
+        [restoredIds],
+      );
+    }
+    await client.query(
+      `DELETE FROM ${BACKUP_TABLE} AS b
+       WHERE NOT EXISTS (
+         SELECT 1 FROM set_records sr WHERE sr.id = b.set_record_id
+       )`,
+    );
+    await client.query("COMMIT");
+    process.stdout.write(`rows_restored=${String(restoredIds.length)}\n`);
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  }
 }
 
 async function main(): Promise<void> {
@@ -119,8 +171,14 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  const message = err instanceof Error ? err.message : String(err);
-  process.stderr.write(`${message}\n`);
-  process.exitCode = 1;
-});
+const isMain =
+  process.argv[1] != null &&
+  (process.argv[1].endsWith("2026-12-duration-null-cleanup.ts") ||
+    process.argv[1].endsWith("2026-12-duration-null-cleanup"));
+
+if (isMain) {
+  main().catch((err: unknown) => {
+    process.stderr.write(`${formatDatabaseFailure(err)}\n`);
+    process.exitCode = 1;
+  });
+}
