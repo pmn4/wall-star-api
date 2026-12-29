@@ -1,8 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 
 import {
+  isServedAsStoredGeneratedAlias,
   resolveFallbackDisplayNameMapForGame,
-  resolveLeaderboardDisplayName,
 } from "../games/leaderboardAlias.js";
 
 type Db = Pool | PoolClient;
@@ -51,13 +51,14 @@ export async function resolveInviterLeaderboardDisplayName(
   gameId: string,
 ): Promise<string> {
   const row = await loadAliasRow(db, playerProfileId, gameId);
-  if (row) {
-    return resolveLeaderboardDisplayName(
+  if (
+    isServedAsStoredGeneratedAlias({
       playerProfileId,
-      gameId,
-      row.display_name,
-      row.source,
-    );
+      storedName: row?.display_name,
+      source: row?.source,
+    })
+  ) {
+    return row!.display_name!.trim();
   }
   const fallbackMap = await resolveFallbackDisplayNameMapForGame(db, gameId, [playerProfileId]);
   const fallback = fallbackMap.get(playerProfileId);

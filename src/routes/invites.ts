@@ -80,7 +80,12 @@ function validateCreateInviteBody(raw: unknown):
   }
   let maxUses: number | null = 100;
   if (body.max_uses !== undefined) {
-    if (typeof body.max_uses !== "number" || !Number.isInteger(body.max_uses) || body.max_uses < 0) {
+    if (
+      typeof body.max_uses !== "number" ||
+      !Number.isInteger(body.max_uses) ||
+      body.max_uses < 0 ||
+      body.max_uses > 2_147_483_647
+    ) {
       return { ok: false, message: "max_uses must be a non-negative integer" };
     }
     maxUses = body.max_uses;

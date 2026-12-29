@@ -100,6 +100,7 @@ describe("invite list/create + privacy (integration)", () => {
       { payload: { game_id: "game-team-wed", max_uses: "10" }, label: "max_uses string" },
       { payload: { game_id: "game-team-wed", community_id: "not-a-uuid" }, label: "bad community_id" },
       { payload: { game_id: "game-team-wed", expires_at: 123 }, label: "expires_at number" },
+      { payload: { game_id: "game-team-wed", max_uses: 9_007_199_254_740_991 }, label: "max_uses too large" },
     ];
     for (const { payload } of cases) {
       const res = await app.inject({ method: "POST", url: "/v1/invites", headers: auth, payload });
