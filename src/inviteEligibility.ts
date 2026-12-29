@@ -6,8 +6,9 @@ export type InviteEligibilityRow = {
   use_count: number;
 };
 
-export function isInviteUnavailable(row: InviteEligibilityRow): boolean {
-  if (row.expires_at && row.expires_at.getTime() < Date.now()) {
+/** Matches SQL: expired when expires_at IS NOT NULL AND expires_at <= now(). */
+export function isInviteUnavailable(row: InviteEligibilityRow, nowMs: number = Date.now()): boolean {
+  if (row.expires_at != null && row.expires_at.getTime() <= nowMs) {
     return true;
   }
   if (row.max_uses === 0) {

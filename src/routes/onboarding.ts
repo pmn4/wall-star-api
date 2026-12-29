@@ -293,7 +293,9 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
               use_count: number;
             }>(
               `SELECT household_id::text, expires_at, max_uses, use_count
-               FROM invites WHERE UPPER(code) = UPPER($1) LIMIT 1`,
+               FROM invites WHERE UPPER(code) = UPPER($1)
+               LIMIT 1
+               FOR UPDATE`,
               [inviteCode],
             );
             const invite = inviteRow.rows[0];
@@ -380,10 +382,19 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
           }
 
           if (inviteCode) {
-            await client.query(
-              `UPDATE invites SET use_count = use_count + 1 WHERE UPPER(code) = UPPER($1)`,
+            const bumped = await client.query(
+              `UPDATE invites SET use_count = use_count + 1
+               WHERE UPPER(code) = UPPER($1)
+                 AND NOT (expires_at IS NOT NULL AND expires_at <= now())
+                 AND (max_uses IS NULL OR (max_uses > 0 AND use_count < max_uses))
+               RETURNING id`,
               [inviteCode],
             );
+            if ((bumped.rowCount ?? 0) === 0) {
+              await client.query("ROLLBACK");
+              void reply.status(410).send(errorBody(ApiErrorCode.inviteExpired, "Invite is no longer available"));
+              return;
+            }
           }
 
           await client.query("COMMIT");

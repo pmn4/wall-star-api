@@ -1,147 +1,276 @@
 import type { FastifyInstance } from "fastify";
 
+import { parseUuid, requireDevicePrincipal } from "../auth/deviceToken.js";
+import { ensureLeaderboardAlias } from "../games/leaderboardAlias.js";
+import { resolveGameRef } from "../games/resolveGame.js";
 import { getPool } from "../db.js";
-import { ApiErrorCode, errorBody } from "../errors.js";
+import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
+import { insertInvite } from "../invites/createInvite.js";
+import {
+  inviteStatusForRow,
+  listHouseholdInvites,
+  loadInviteByCode,
+  loadInviteById,
+  toHouseholdInviteJson,
+  toPublicInviteJson,
+} from "../invites/inviteShared.js";
+import {
+  resolveHouseholdInviterName,
+  resolvePublicInviterName,
+} from "../invites/inviterDisplayName.js";
+import { isInviteUnavailable } from "../inviteEligibility.js";
+import { inviteCreateDeviceRateLimitPreHandler } from "../middleware/inviteCreateRateLimit.js";
+import {
+  inviteCreateRateLimitByIp,
+  invitePublicReadRateLimit,
+} from "../middleware/publicRateLimit.js";
 
-type InviteRow = {
-  id: string;
-  code: string;
-  expires_at: Date | null;
-  max_uses: number | null;
-  use_count: number;
-  game_client_id: string | null;
-  game_title: string | null;
-  game_slug: string | null;
-  community_name: string | null;
-};
-
-function inviteExpired(row: InviteRow): boolean {
-  if (row.expires_at && row.expires_at.getTime() < Date.now()) {
-    return true;
-  }
-  if (row.max_uses != null && row.max_uses > 0 && row.use_count >= row.max_uses) {
-    return false;
-  }
-  if (row.max_uses === 0) {
-    return true;
-  }
-  return false;
-}
-
-function formatCreatedLabel(createdAt: Date): string {
-  const diffMs = Date.now() - createdAt.getTime();
-  const dayMs = 86_400_000;
-  if (diffMs < dayMs) {
-    return "Today";
-  }
-  if (diffMs < 2 * dayMs) {
-    return "Yesterday";
-  }
-  return "Last week";
-}
-
-async function loadInviteByCode(code: string): Promise<(InviteRow & { created_at: Date }) | null> {
-  const pool = getPool();
-  const result = await pool.query<InviteRow & { created_at: Date }>(
-    `SELECT i.id, i.code, i.expires_at, i.max_uses, i.use_count, i.created_at,
-            COALESCE(g.client_game_id, g.slug) AS game_client_id,
-            g.title AS game_title,
-            g.slug AS game_slug,
-            c.name AS community_name
-     FROM invites i
-     LEFT JOIN communities c ON c.id = i.community_id
-     LEFT JOIN LATERAL (
-       SELECT cg.game_id
-       FROM community_games cg
-       WHERE cg.community_id = i.community_id
-       ORDER BY cg.game_id
-       LIMIT 1
-     ) cg ON true
-     LEFT JOIN games g ON g.id = cg.game_id
-     WHERE UPPER(i.code) = UPPER($1)
-     LIMIT 1`,
-    [code],
-  );
-  if (!result.rowCount) {
+async function enrichPublicInvite(row: Awaited<ReturnType<typeof loadInviteByCode>>) {
+  if (!row) {
     return null;
   }
-  return result.rows[0] ?? null;
+  const pool = getPool();
+  const inviterName = await resolvePublicInviterName(
+    pool,
+    row.created_by_player_profile_id,
+    row.game_id,
+  );
+  const status = inviteStatusForRow(row);
+  return toPublicInviteJson(row, status, inviterName);
 }
 
-function toInvitePayload(
-  row: InviteRow & { created_at: Date },
-  status: "pending" | "accepted" | "failed" | "expired",
-  lastErrorMessage: string | null = null,
-): Record<string, unknown> {
-  const gameID = row.game_client_id ?? row.game_slug ?? "game-team-wed";
+async function enrichHouseholdInvite(row: Awaited<ReturnType<typeof loadInviteById>>) {
+  if (!row) {
+    return null;
+  }
+  const pool = getPool();
+  const inviterName = await resolveHouseholdInviterName(
+    pool,
+    row.created_by_player_profile_id,
+    row.game_id,
+  );
+  return toHouseholdInviteJson(row, inviterName);
+}
+
+type CreateInviteBody = {
+  game_id?: unknown;
+  community_id?: unknown;
+  max_uses?: unknown;
+  expires_at?: unknown;
+};
+
+function validateCreateInviteBody(raw: unknown):
+  | { ok: true; body: { gameId: string; communityId: string | null; maxUses: number | null; expiresAt: Date | null } }
+  | { ok: false; message: string } {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, message: "Request body must be a JSON object" };
+  }
+  const body = raw as CreateInviteBody;
+  if (typeof body.game_id !== "string" || !body.game_id.trim()) {
+    return { ok: false, message: "game_id must be a non-empty string" };
+  }
+  if (body.community_id !== undefined) {
+    if (typeof body.community_id !== "string") {
+      return { ok: false, message: "community_id must be a string" };
+    }
+    const trimmed = body.community_id.trim();
+    if (trimmed && !parseUuid(trimmed)) {
+      return { ok: false, message: "community_id must be a UUID string" };
+    }
+  }
+  let maxUses: number | null = 100;
+  if (body.max_uses !== undefined) {
+    if (
+      typeof body.max_uses !== "number" ||
+      !Number.isInteger(body.max_uses) ||
+      body.max_uses < 0 ||
+      body.max_uses > 2_147_483_647
+    ) {
+      return { ok: false, message: "max_uses must be a non-negative integer" };
+    }
+    maxUses = body.max_uses;
+  }
+  let expiresAt: Date | null = null;
+  if (body.expires_at !== undefined) {
+    if (typeof body.expires_at !== "string") {
+      return { ok: false, message: "expires_at must be an ISO date string" };
+    }
+    const parsed = new Date(body.expires_at);
+    if (Number.isNaN(parsed.getTime())) {
+      return { ok: false, message: "expires_at must be a valid ISO date string" };
+    }
+    expiresAt = parsed;
+  }
+  const communityRaw = typeof body.community_id === "string" ? body.community_id.trim() : "";
   return {
-    id: row.id,
-    code: row.code.toUpperCase(),
-    game_id: gameID,
-    game_title: row.game_title ?? "Wall Star Challenge",
-    inviter_name: "Maya R.",
-    community_name: row.community_name ?? "Wall Star Open",
-    status,
-    last_error_message: lastErrorMessage,
-    created_label: formatCreatedLabel(row.created_at),
+    ok: true,
+    body: {
+      gameId: body.game_id.trim(),
+      communityId: communityRaw || null,
+      maxUses,
+      expiresAt,
+    },
   };
 }
 
 export async function registerInviteRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/v1/invites/resolve/:code", async (request, reply) => {
-    const { code } = request.params as { code: string };
+  app.get("/v1/invites", async (request, reply) => {
+    let principal;
     try {
-      const row = await loadInviteByCode(code);
-      if (!row) {
-        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
+      principal = await requireDevicePrincipal(request);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
         return;
       }
-      if (inviteExpired(row)) {
-        void reply.status(410).send({
-          ...errorBody(ApiErrorCode.inviteExpired, "This invite link has expired."),
-          invite: toInvitePayload(row, "expired", "This challenge ended."),
-        });
-        return;
-      }
-      void reply.send({ invite: toInvitePayload(row, "pending") });
+      throw err;
+    }
+    try {
+      const rows = await listHouseholdInvites(getPool(), principal.householdId);
+      const invites = await Promise.all(rows.map((row) => enrichHouseholdInvite(row)));
+      void reply.send({ invites: invites.filter(Boolean) });
     } catch {
-      void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite lookup unavailable"));
+      void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite list unavailable"));
     }
   });
 
-  app.post("/v1/invites/:id/retry", async (request, reply) => {
-    const { id } = request.params as { id: string };
-    try {
+  app.post(
+    "/v1/invites",
+    {
+      config: { rateLimit: inviteCreateRateLimitByIp() },
+      preHandler: inviteCreateDeviceRateLimitPreHandler,
+    },
+    async (request, reply) => {
+      let principal;
+      try {
+        principal = await requireDevicePrincipal(request);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+          return;
+        }
+        throw err;
+      }
+
+      const validated = validateCreateInviteBody(request.body);
+      if (!validated.ok) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, validated.message));
+        return;
+      }
+      const { gameId, communityId, maxUses, expiresAt } = validated.body;
+
+      const gameRef = await resolveGameRef(gameId);
+      if (!gameRef?.published) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "Unknown or unpublished game_id"));
+        return;
+      }
+
       const pool = getPool();
-      const byId = await pool.query<InviteRow & { created_at: Date }>(
-        `SELECT i.id, i.code, i.expires_at, i.max_uses, i.use_count, i.created_at,
-                COALESCE(g.client_game_id, g.slug) AS game_client_id,
-                g.title AS game_title,
-                g.slug AS game_slug,
-                c.name AS community_name
-         FROM invites i
-         LEFT JOIN communities c ON c.id = i.community_id
-         LEFT JOIN LATERAL (
-           SELECT cg.game_id FROM community_games cg
-           WHERE cg.community_id = i.community_id
-           ORDER BY cg.game_id LIMIT 1
-         ) cg ON true
-         LEFT JOIN games g ON g.id = cg.game_id
-         WHERE i.id = $1`,
-        [id],
-      );
-      if (!byId.rowCount || !byId.rows[0]) {
-        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        try {
+          await ensureLeaderboardAlias(client, principal.playerProfileId, gameRef.id);
+        } catch (err) {
+          await client.query("ROLLBACK");
+          request.log.error({ err }, "invite create: leaderboard alias failed");
+          void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite create failed"));
+          return;
+        }
+
+        const result = await insertInvite(client, {
+          householdId: principal.householdId,
+          createdByPlayerProfileId: principal.playerProfileId,
+          gameIdRef: gameId,
+          communityId,
+          maxUses,
+          expiresAt,
+        });
+        if ("error" in result) {
+          await client.query("ROLLBACK");
+          if (result.error === "unknown_game") {
+            void reply.status(400).send(errorBody(ApiErrorCode.validation, "Unknown or unpublished game_id"));
+            return;
+          }
+          if (result.error === "community_game_mismatch") {
+            void reply.status(400).send(errorBody(ApiErrorCode.validation, "community_id is not linked to game_id"));
+            return;
+          }
+          void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite create failed"));
+          return;
+        }
+        await client.query("COMMIT");
+        const invite = await enrichHouseholdInvite(result.row);
+        void reply.status(201).send({ invite });
+      } catch (err) {
+        await client.query("ROLLBACK");
+        request.log.error({ err }, "invite create failed");
+        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite create failed"));
+      } finally {
+        client.release();
+      }
+    },
+  );
+
+  app.get(
+    "/v1/invites/resolve/:code",
+    { config: { rateLimit: invitePublicReadRateLimit() } },
+    async (request, reply) => {
+      const { code } = request.params as { code: string };
+      try {
+        const row = await loadInviteByCode(getPool(), code);
+        if (!row) {
+          void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
+          return;
+        }
+        const payload = await enrichPublicInvite(row);
+        if (!payload) {
+          void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
+          return;
+        }
+        if (isInviteUnavailable(row)) {
+          void reply.status(410).send({
+            ...errorBody(ApiErrorCode.inviteExpired, "This invite link has expired."),
+            invite: { ...payload, status: "expired", last_error_message: "This challenge ended." },
+          });
+          return;
+        }
+        void reply.send({ invite: payload });
+      } catch (err) {
+        request.log.error({ err }, "invite resolve failed");
+        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite lookup unavailable"));
+      }
+    },
+  );
+
+  app.post(
+    "/v1/invites/:id/retry",
+    { config: { rateLimit: invitePublicReadRateLimit() } },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      if (!parseUuid(id)) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "id must be a UUID"));
         return;
       }
-      const row = byId.rows[0];
-      if (inviteExpired(row)) {
-        void reply.status(410).send(errorBody(ApiErrorCode.inviteExpired, "Invite expired"));
-        return;
+      try {
+        const row = await loadInviteById(getPool(), id);
+        if (!row) {
+          void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
+          return;
+        }
+        if (isInviteUnavailable(row)) {
+          void reply.status(410).send(errorBody(ApiErrorCode.inviteExpired, "Invite expired"));
+          return;
+        }
+        const payload = await enrichPublicInvite(row);
+        if (!payload) {
+          void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
+          return;
+        }
+        void reply.send({ invite: payload });
+      } catch {
+        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite retry unavailable"));
       }
-      void reply.send({ invite: toInvitePayload(row, "pending") });
-    } catch {
-      void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite retry unavailable"));
-    }
-  });
+    },
+  );
 }
