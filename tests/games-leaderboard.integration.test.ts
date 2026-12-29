@@ -8,7 +8,6 @@ import { buildApp } from "../src/app.js";
 import {
   aliasRevealsPlayerId,
   armTestProbeZeroCollisionForGame,
-  buildFallbackDisplayNameMapForGame,
   clearTestProbeZeroCollisionForGame,
   deriveEphemeralLeaderboardAlias,
   ensureLeaderboardAlias,
@@ -81,17 +80,36 @@ async function loadGameStoredGeneratedNames(pool: Pool, gameId: string): Promise
   return names;
 }
 
+/**
+ * Reimplements the documented fallback rule (sorted player ids, increment disambiguator until unused)
+ * so expectations do not call the production map builder under test.
+ */
 function independentExpectedFallbackName(
   gameId: string,
   playerId: string,
   allFallbackPlayerIds: string[],
   storedGenerated: ReadonlySet<string>,
 ): string {
-  const name = buildFallbackDisplayNameMapForGame(gameId, allFallbackPlayerIds, storedGenerated).get(playerId);
-  if (!name) {
-    throw new Error("expected fallback name missing from independent map");
+  const sorted = [...allFallbackPlayerIds].sort();
+  const taken = new Set(storedGenerated);
+  for (const id of sorted) {
+    let found = false;
+    for (let attempt = 0; attempt < 256; attempt++) {
+      const candidate = deriveEphemeralLeaderboardAlias(id, gameId, attempt);
+      if (!taken.has(candidate)) {
+        taken.add(candidate);
+        if (id === playerId) {
+          return candidate;
+        }
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      throw new Error("test fixture could not assign fallback name");
+    }
   }
-  return name;
+  throw new Error("player id was not in fallback set");
 }
 
 async function postSet(

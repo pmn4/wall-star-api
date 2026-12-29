@@ -302,7 +302,9 @@ describe("communities (integration)", () => {
     const listed = (list.json() as { communities: { slug: string; visible_member_count: number }[] }).communities.find(
       (c) => c.slug === isolated.slug,
     );
-    expect(listed?.visible_member_count).toBeGreaterThanOrEqual(1);
+    // Only the opted-in teen with a published set counts; opt-out and held-set members do not.
+    const expectedVisibleOnList = 1;
+    expect(listed?.visible_member_count).toBe(expectedVisibleOnList);
 
     expectNoPrivateIdentityFields(detailBody, secretName);
     expectNoPrivateIdentityFields(list.json(), secretName);
@@ -455,28 +457,122 @@ describe("communities (integration)", () => {
     }
   });
 
+  /**
+   * Seeds active visible members, members who left, and a probe-zero alias collision pair
+   * so list catalog work scales with batching rather than per-community round trips.
+   */
+  async function populateCommunityForListQueryGuard(isolated: IsolatedCommunity): Promise<void> {
+    const sharedProbe = `ListQ${isolated.gameId.slice(0, 6)}`;
+    armTestProbeZeroCollisionForGame(isolated.gameId, sharedProbe);
+    const activeA = await claimTeen(`ListQ A ${randomUUID().slice(0, 6)}`);
+    const activeB = await claimTeen(`ListQ B ${randomUUID().slice(0, 6)}`);
+    const activeC = await claimTeen(`ListQ C ${randomUUID().slice(0, 6)}`);
+    const departed = await claimTeen(`ListQ Left ${randomUUID().slice(0, 6)}`);
+    const inactiveMember = await claimTeen(`ListQ Raw ${randomUUID().slice(0, 6)}`);
+    const players = [activeA, activeB, activeC, departed, inactiveMember];
+    for (const p of players) {
+      await enableLeaderboardForPlayer(pool, p.player_profile_id, p.household_id);
+    }
+
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy'), ($4::uuid, $2::uuid, $5, 'legacy')`,
+      [activeA.player_profile_id, isolated.gameId, "legacy-list-a", activeB.player_profile_id, "legacy-list-b"],
+    );
+
+    const baseReps = 40_000 + Math.floor(Math.random() * 500);
+    await postPublishedSet(activeA.device_token, activeA.player_profile_id, isolated.gameClientRef, baseReps + 2);
+    await postPublishedSet(activeB.device_token, activeB.player_profile_id, isolated.gameClientRef, baseReps + 1);
+    await postPublishedSet(activeC.device_token, activeC.player_profile_id, isolated.gameClientRef, baseReps);
+    await postPublishedSet(departed.device_token, departed.player_profile_id, isolated.gameClientRef, baseReps - 1);
+
+    const join = async (token: string) => {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/communities/${isolated.slug}/join`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.statusCode).toBe(200);
+    };
+    await join(activeA.device_token);
+    await join(activeB.device_token);
+    await join(activeC.device_token);
+    await join(departed.device_token);
+    await join(inactiveMember.device_token);
+
+    const leaveRes = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${isolated.slug}/leave`,
+      headers: { authorization: `Bearer ${departed.device_token}` },
+    });
+    expect(leaveRes.statusCode).toBe(200);
+
+    const [lowerId, higherId] = [activeA.player_profile_id, activeB.player_profile_id].sort();
+    expect(deriveEphemeralLeaderboardAlias(lowerId, isolated.gameId, 0)).toBe(sharedProbe);
+    expect(deriveEphemeralLeaderboardAlias(higherId, isolated.gameId, 0)).toBe(sharedProbe);
+    expect(deriveEphemeralLeaderboardAlias(higherId, isolated.gameId, 1)).not.toBe(sharedProbe);
+  }
+
+  type CommunityListRow = {
+    slug: string;
+    visible_member_count: number;
+    current_leader: { leaderboard_display_name: string; rep_count: number } | null;
+  };
+
+  function expectPopulatedCommunitiesInList(
+    communities: CommunityListRow[],
+    slugs: readonly string[],
+  ): void {
+    for (const slug of slugs) {
+      const row = communities.find((c) => c.slug === slug);
+      expect(row).toBeDefined();
+      expect(row!.visible_member_count).toBe(3);
+      expect(row!.current_leader).not.toBeNull();
+    }
+  }
+
   it("uses bounded query count for GET /v1/communities as rows grow", async () => {
     if (skip) {
       return;
     }
-    const extraIds: string[] = [];
-    for (let i = 0; i < 4; i++) {
-      extraIds.push((await createIsolatedCommunityWithGame(pool)).communityId);
-    }
-    const afterFour = await countQueriesDuring(async () => {
-      const res = await app.inject({ method: "GET", url: "/v1/communities" });
-      expect(res.statusCode).toBe(200);
-    });
+    const armedGameIds: string[] = [];
+    const populatedSlugs: string[] = [];
+    try {
+      const first = await createIsolatedCommunityWithGame(pool);
+      await populateCommunityForListQueryGuard(first);
+      armedGameIds.push(first.gameId);
+      populatedSlugs.push(first.slug);
 
-    for (let i = 0; i < 4; i++) {
-      extraIds.push((await createIsolatedCommunityWithGame(pool)).communityId);
-    }
-    const afterEight = await countQueriesDuring(async () => {
-      const res = await app.inject({ method: "GET", url: "/v1/communities" });
-      expect(res.statusCode).toBe(200);
-    });
+      const afterOnePopulated = await countQueriesDuring(async () => {
+        const res = await app.inject({ method: "GET", url: "/v1/communities" });
+        expect(res.statusCode).toBe(200);
+        expectPopulatedCommunitiesInList(
+          (res.json() as { communities: CommunityListRow[] }).communities,
+          populatedSlugs,
+        );
+      });
 
-    expect(afterEight).toBe(afterFour);
+      for (let i = 0; i < 4; i++) {
+        const isolated = await createIsolatedCommunityWithGame(pool);
+        await populateCommunityForListQueryGuard(isolated);
+        armedGameIds.push(isolated.gameId);
+        populatedSlugs.push(isolated.slug);
+      }
+      const afterFivePopulated = await countQueriesDuring(async () => {
+        const res = await app.inject({ method: "GET", url: "/v1/communities" });
+        expect(res.statusCode).toBe(200);
+        expectPopulatedCommunitiesInList(
+          (res.json() as { communities: CommunityListRow[] }).communities,
+          populatedSlugs,
+        );
+      });
+
+      expect(afterFivePopulated).toBe(afterOnePopulated);
+    } finally {
+      for (const gameId of armedGameIds) {
+        clearTestProbeZeroCollisionForGame(gameId);
+      }
+    }
   });
 
   it("rate-limits squad join when enabled in test", async () => {
