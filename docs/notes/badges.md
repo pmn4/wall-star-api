@@ -6,9 +6,9 @@ Badge definitions live in `badges` (reference seed + additive migrations). Per-g
 
 | Badge id | Rule | Scope |
 |----------|------|--------|
-| `badge_first_set` | First set with `published_to_leaderboard = true` for the player | Global |
+| `badge_first_set` | Player earns once on any posted set (insert is idempotent; not gated on “exactly one” published set) | Global |
 | `badge_rep_25` | Single posted set with `rep_count >= 25` | Global |
-| `badge_sixty_second_club` | Posted set with `duration_seconds >= 60` on a game linked in `game_badges` | Per-game (seed: `game-team-wed`) |
+| `badge_sixty_second_club` | Posted set with client-sent `duration_seconds >= 60` on a game linked in `game_badges` (omitted duration uses server default 60 but does **not** qualify) | Per-game (seed: `game-team-wed`) |
 | `badge_wolves_member` | *(not awarded via set upload)* | Community |
 
 Awards are stored in `player_badges` with unique `(player_profile_id, badge_id)`.

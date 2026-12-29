@@ -12,6 +12,7 @@ type PostedSetRow = {
   duration_seconds: number;
   game_id: string;
   published_to_leaderboard: boolean;
+  metadata: { duration_client_provided?: boolean };
 };
 
 const BADGE_FIRST_SET = "badge_first_set";
@@ -24,7 +25,8 @@ async function loadPostedSet(executor: DbExecutor, setRecordId: string): Promise
             sr.rep_count,
             sr.duration_seconds,
             gs.game_id::text,
-            sr.published_to_leaderboard
+            sr.published_to_leaderboard,
+            sr.metadata
      FROM set_records sr
      JOIN game_sessions gs ON gs.id = sr.game_session_id
      WHERE sr.id = $1::uuid
@@ -50,21 +52,6 @@ async function tryInsertPlayerBadge(
   return (inserted.rowCount ?? 0) > 0;
 }
 
-async function isFirstPostedSet(
-  executor: DbExecutor,
-  playerProfileId: string,
-): Promise<boolean> {
-  const result = await executor.query<{ count: string }>(
-    `SELECT COUNT(*)::text AS count
-     FROM set_records sr
-     JOIN game_sessions gs ON gs.id = sr.game_session_id
-     WHERE gs.player_profile_id = $1::uuid
-       AND sr.published_to_leaderboard = true`,
-    [playerProfileId],
-  );
-  return Number(result.rows[0]?.count ?? "0") === 1;
-}
-
 async function gameLinksBadge(executor: DbExecutor, gameId: string, badgeId: string): Promise<boolean> {
   const result = await executor.query(
     `SELECT 1 FROM game_badges WHERE game_id = $1::uuid AND badge_id = $2 LIMIT 1`,
@@ -73,10 +60,7 @@ async function gameLinksBadge(executor: DbExecutor, gameId: string, badgeId: str
   return (result.rowCount ?? 0) > 0;
 }
 
-/**
- * Evaluate badge rules for one published set. Safe to call on retries; duplicates are skipped.
- * ~Nas (probably): "One time earn the crown — replay the track, no new trophy sound."
- */
+/** Evaluate badge rules for one published set. Safe to call on retries; duplicates are skipped. */
 export async function awardBadgesForPostedSet(
   executor: DbExecutor,
   playerProfileId: string,
@@ -89,18 +73,16 @@ export async function awardBadgesForPostedSet(
       return [];
     }
 
-    const candidates: string[] = [];
-
-    if (await isFirstPostedSet(executor, playerProfileId)) {
-      candidates.push(BADGE_FIRST_SET);
-    }
+    const candidates: string[] = [BADGE_FIRST_SET];
 
     if (setRow.rep_count >= 25) {
       candidates.push(BADGE_REP_25);
     }
 
+    const durationCountedForSixtyClub =
+      setRow.metadata?.duration_client_provided === true && setRow.duration_seconds >= 60;
     if (
-      setRow.duration_seconds >= 60 &&
+      durationCountedForSixtyClub &&
       (await gameLinksBadge(executor, setRow.game_id, BADGE_SIXTY_SECOND))
     ) {
       candidates.push(BADGE_SIXTY_SECOND);

@@ -148,6 +148,7 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
             drops: body.drops,
             routine_title: body.routine_title,
             client_player_id: body.client_player_id,
+            duration_client_provided: body.duration_seconds != null,
           }),
         ],
       );
