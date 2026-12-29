@@ -123,21 +123,143 @@ export async function fetchStoredGeneratedAmongCandidates(
   gameId: string,
   candidateNames: string[],
 ): Promise<Set<string>> {
-  if (candidateNames.length === 0) {
-    return new Set();
-  }
-  const res = await db.query<{ display_name: string }>(
-    `SELECT display_name FROM player_game_leaderboard_names
-     WHERE game_id = $1::uuid AND source = 'generated' AND display_name = ANY($2::text[])`,
-    [gameId, candidateNames],
-  );
-  const hits = new Set<string>();
-  for (const row of res.rows) {
-    if (isAllowlistedGeneratedAlias(row.display_name)) {
-      hits.add(row.display_name.trim());
+  const byGame = await fetchStoredGeneratedAmongCandidatesForGames(db, new Map([[gameId, candidateNames]]));
+  return byGame.get(gameId) ?? new Set();
+}
+
+/** One query for candidate (game_id, display_name) pairs across many games. */
+export async function fetchStoredGeneratedAmongCandidatesForGames(
+  db: Db,
+  candidateNamesByGameId: ReadonlyMap<string, readonly string[]>,
+): Promise<Map<string, Set<string>>> {
+  const gameIds: string[] = [];
+  const candidateNames: string[] = [];
+  for (const [gameId, names] of candidateNamesByGameId) {
+    for (const name of names) {
+      gameIds.push(gameId);
+      candidateNames.push(name);
     }
   }
-  return hits;
+  const hitsByGame = new Map<string, Set<string>>();
+  for (const gameId of candidateNamesByGameId.keys()) {
+    hitsByGame.set(gameId, new Set());
+  }
+  if (gameIds.length === 0) {
+    return hitsByGame;
+  }
+  const res = await db.query<{ game_id: string; display_name: string }>(
+    `SELECT p.game_id::text, p.display_name
+     FROM player_game_leaderboard_names p
+     INNER JOIN unnest($1::uuid[], $2::text[]) AS pairs(game_id, display_name)
+       ON p.game_id = pairs.game_id AND p.display_name = pairs.display_name
+     WHERE p.source = 'generated'`,
+    [gameIds, candidateNames],
+  );
+  for (const row of res.rows) {
+    if (!isAllowlistedGeneratedAlias(row.display_name)) {
+      continue;
+    }
+    const set = hitsByGame.get(row.game_id) ?? new Set<string>();
+    set.add(row.display_name.trim());
+    hitsByGame.set(row.game_id, set);
+  }
+  return hitsByGame;
+}
+
+function firstUnassignedFallbackCandidate(
+  playerId: string,
+  gameId: string,
+  storedHits: ReadonlySet<string>,
+  assignedInGame: ReadonlyMap<string, string>,
+): string | null {
+  for (let attempt = 0; attempt < 256; attempt++) {
+    const name = deriveEphemeralLeaderboardAlias(playerId, gameId, attempt);
+    if (storedHits.has(name) || [...assignedInGame.values()].includes(name)) {
+      continue;
+    }
+    return name;
+  }
+  return null;
+}
+
+/**
+ * Probe stored aliases for candidate fallback names across many games.
+ * At most one batched DB round per probe iteration (collision rounds), not per game.
+ */
+export async function resolveFallbackDisplayNameMapsForGames(
+  db: Db,
+  fallbackPlayerIdsByGameId: ReadonlyMap<string, readonly string[]>,
+): Promise<Map<string, Map<string, string>>> {
+  const sortedByGameId = new Map<string, string[]>();
+  for (const [gameId, playerIds] of fallbackPlayerIdsByGameId) {
+    sortedByGameId.set(gameId, [...playerIds].sort());
+  }
+
+  const storedHitsByGameId = new Map<string, Set<string>>();
+  const assignedByGameId = new Map<string, Map<string, string>>();
+  for (const gameId of sortedByGameId.keys()) {
+    storedHitsByGameId.set(gameId, new Set());
+    assignedByGameId.set(gameId, new Map());
+  }
+
+  const totalPlayers = [...sortedByGameId.values()].reduce((sum, ids) => sum + ids.length, 0);
+  let assignedCount = 0;
+
+  while (assignedCount < totalPlayers) {
+    const countBefore = assignedCount;
+    const probeBatch = new Map<string, string[]>();
+
+    for (const [gameId, sorted] of sortedByGameId) {
+      const assigned = assignedByGameId.get(gameId)!;
+      const storedHits = storedHitsByGameId.get(gameId)!;
+      const candidates: string[] = [];
+      for (const playerId of sorted) {
+        if (assigned.has(playerId)) {
+          continue;
+        }
+        const candidate = firstUnassignedFallbackCandidate(playerId, gameId, storedHits, assigned);
+        if (candidate) {
+          candidates.push(candidate);
+        }
+      }
+      if (candidates.length > 0) {
+        probeBatch.set(gameId, candidates);
+      }
+    }
+
+    const newlyStoredByGame = await fetchStoredGeneratedAmongCandidatesForGames(db, probeBatch);
+    for (const [gameId, names] of newlyStoredByGame) {
+      const storedHits = storedHitsByGameId.get(gameId);
+      if (!storedHits) {
+        continue;
+      }
+      for (const name of names) {
+        storedHits.add(name);
+      }
+    }
+
+    for (const [gameId, sorted] of sortedByGameId) {
+      const assigned = assignedByGameId.get(gameId)!;
+      const storedHits = storedHitsByGameId.get(gameId)!;
+      for (const playerId of sorted) {
+        if (assigned.has(playerId)) {
+          continue;
+        }
+        const name = firstUnassignedFallbackCandidate(playerId, gameId, storedHits, assigned);
+        if (!name) {
+          continue;
+        }
+        assigned.set(playerId, name);
+        assignedCount += 1;
+      }
+    }
+
+    if (assignedCount === countBefore) {
+      throw new Error("Failed to assign fallback leaderboard aliases for game");
+    }
+  }
+
+  return assignedByGameId;
 }
 
 /** Probe stored aliases only for candidate fallback names; assigns with global player-id ordering. */
@@ -146,51 +268,8 @@ export async function resolveFallbackDisplayNameMapForGame(
   gameId: string,
   fallbackPlayerIds: string[],
 ): Promise<Map<string, string>> {
-  const sorted = [...fallbackPlayerIds].sort();
-  const storedHits = new Set<string>();
-  const assigned = new Map<string, string>();
-
-  while (assigned.size < sorted.length) {
-    const sizeBefore = assigned.size;
-    const probeCandidates: string[] = [];
-    for (const playerId of sorted) {
-      if (assigned.has(playerId)) {
-        continue;
-      }
-      for (let attempt = 0; attempt < 256; attempt++) {
-        const name = deriveEphemeralLeaderboardAlias(playerId, gameId, attempt);
-        if (storedHits.has(name) || [...assigned.values()].includes(name)) {
-          continue;
-        }
-        probeCandidates.push(name);
-        break;
-      }
-    }
-    const newlyStored = await fetchStoredGeneratedAmongCandidates(db, gameId, probeCandidates);
-    for (const name of newlyStored) {
-      storedHits.add(name);
-    }
-
-    for (const playerId of sorted) {
-      if (assigned.has(playerId)) {
-        continue;
-      }
-      for (let attempt = 0; attempt < 256; attempt++) {
-        const name = deriveEphemeralLeaderboardAlias(playerId, gameId, attempt);
-        if (storedHits.has(name) || [...assigned.values()].includes(name)) {
-          continue;
-        }
-        assigned.set(playerId, name);
-        break;
-      }
-    }
-
-    if (assigned.size === sizeBefore) {
-      throw new Error("Failed to assign fallback leaderboard aliases for game");
-    }
-  }
-
-  return assigned;
+  const maps = await resolveFallbackDisplayNameMapsForGames(db, new Map([[gameId, fallbackPlayerIds]]));
+  return maps.get(gameId) ?? new Map();
 }
 
 /** Ephemeral fallbacks are unique within one leaderboard response (same game). */

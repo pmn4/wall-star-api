@@ -9,6 +9,7 @@ import {
   deriveEphemeralLeaderboardAlias,
   ensureLeaderboardAlias,
   resolveFallbackDisplayNameMapForGame,
+  resolveFallbackDisplayNameMapsForGames,
 } from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
@@ -486,6 +487,11 @@ describe("games + leaderboard (integration)", () => {
     expect(holderEntry?.leaderboard_display_name).toBe(collidingStored);
     expect(leaderEntry?.leaderboard_display_name).not.toBe(collidingStored);
     expect(leaderEntry?.leaderboard_display_name).toBe(fallbackMap.get(leader.player_profile_id));
+    const batched = await resolveFallbackDisplayNameMapsForGames(
+      pool,
+      new Map([[gameId, [leader.player_profile_id, holder.player_profile_id]]]),
+    );
+    expect(batched.get(gameId)?.get(leader.player_profile_id)).toBe(leaderEntry?.leaderboard_display_name);
     expect(new Set(entries.map((e) => e.leaderboard_display_name)).size).toBe(entries.length);
   });
 

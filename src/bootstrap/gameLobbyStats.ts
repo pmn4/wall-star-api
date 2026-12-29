@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 
 import {
   isServedAsStoredGeneratedAlias,
-  resolveFallbackDisplayNameMapForGame,
+  resolveFallbackDisplayNameMapsForGames,
 } from "../games/leaderboardAlias.js";
 import {
   ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL,
@@ -165,17 +165,10 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
         .map((row) => row.game_id),
     ),
   ];
-  const fallbackNameMapByGameId = new Map<string, Map<string, string>>();
+  let fallbackNameMapByGameId = new Map<string, Map<string, string>>();
   if (fallbackLeaderGameIds.length > 0) {
     const fallbackPlayerIdsByGameId = await loadFallbackPlayerIdsByGameId(pool, fallbackLeaderGameIds);
-    for (const gameId of fallbackLeaderGameIds) {
-      const fallbackMap = await resolveFallbackDisplayNameMapForGame(
-        pool,
-        gameId,
-        fallbackPlayerIdsByGameId.get(gameId) ?? [],
-      );
-      fallbackNameMapByGameId.set(gameId, fallbackMap);
-    }
+    fallbackNameMapByGameId = await resolveFallbackDisplayNameMapsForGames(pool, fallbackPlayerIdsByGameId);
   }
 
   for (const row of leaders.rows) {
