@@ -324,7 +324,7 @@ describe("player badges (integration)", () => {
         ),
       );
       for (const res of posts) {
-        expect([201, 503]).toContain(res.statusCode);
+        expect(res.statusCode).toBe(201);
       }
       const count = await pool.query(
         `SELECT COUNT(*)::int AS c FROM player_badges
