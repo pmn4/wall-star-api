@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -6,7 +6,17 @@ import { buildApp } from "../src/app.js";
 import { getPool } from "../src/db.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
-const FAKE_DEVICE_ID = "c1111111-1111-4111-8111-111111111111";
+function testClaimSecret(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+function expectAlreadyClaimedBody(body: Record<string, unknown>): void {
+  expect(body.code).toBe("already_claimed");
+  expect(typeof body.message).toBe("string");
+  expect(body).not.toHaveProperty("device_token");
+  expect(body).not.toHaveProperty("player_profile_id");
+  expect(body).not.toHaveProperty("household_id");
+}
 
 describe("claim + device token auth (integration)", () => {
   let skip = true;
@@ -21,14 +31,18 @@ describe("claim + device token auth (integration)", () => {
     await app.close();
   });
 
-  async function claimUnder13(displayName = "Test Wall Star 42", ageBand = "under13") {
+  async function claimUnder13(
+    displayName = "Test Wall Star 42",
+    ageBand = "under13",
+    deviceInstallId: string | undefined = randomUUID(),
+  ) {
     const res = await app.inject({
       method: "POST",
       url: "/v1/onboarding/claim",
       payload: {
         display_name: displayName,
         age_band: ageBand,
-        device_install_id: FAKE_DEVICE_ID,
+        ...(deviceInstallId ? { device_install_id: deviceInstallId } : {}),
       },
     });
     expect(res.statusCode).toBe(201);
@@ -96,6 +110,463 @@ describe("claim + device token auth (integration)", () => {
     });
     expect(res.statusCode).toBe(410);
     expect((res.json() as { code: string }).code).toBe("invite_expired");
+  });
+
+  it("rejects non-string age_band with 400 validation_error", async () => {
+    if (skip) {
+      return;
+    }
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Non String Age",
+        age_band: 12,
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect((res.json() as { code: string }).code).toBe("validation_error");
+  });
+
+  it("rejects non-string display_name, device_install_id, and invite_code with 400", async () => {
+    if (skip) {
+      return;
+    }
+    const cases = [
+      { field: "display_name", payload: { display_name: 42, age_band: "teen" } },
+      { field: "device_install_id", payload: { display_name: "Test", device_install_id: 1, age_band: "teen" } },
+      { field: "invite_code", payload: { display_name: "Test", invite_code: 99, age_band: "teen" } },
+    ];
+    for (const { field, payload } of cases) {
+      const res = await app.inject({ method: "POST", url: "/v1/onboarding/claim", payload });
+      expect(res.statusCode, field).toBe(400);
+      expect((res.json() as { code: string }).code).toBe("validation_error");
+    }
+  });
+
+  it("stolen device_install_id without proof returns 409 and leaves the original token working", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const secret = testClaimSecret();
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Kid Original",
+        age_band: "under13",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(first.statusCode).toBe(201);
+    const kid = first.json() as { player_profile_id: string; device_token: string };
+
+    const attacker = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Attacker Name",
+        age_band: "teen",
+        device_install_id: installId,
+        invite_code: "WOLVES26",
+      },
+    });
+    expect(attacker.statusCode).toBe(409);
+    expectAlreadyClaimedBody(attacker.json());
+    expect(attacker.json()).not.toHaveProperty("device_token");
+
+    const kidSet = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: kid.player_profile_id,
+        game_id: "game-team-wed",
+        total_reps: 1,
+      },
+    });
+    expect(kidSet.statusCode).toBe(201);
+  });
+
+  it("replays with Bearer proof: same ids, rotated token, prior token revoked", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const secret = testClaimSecret();
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Bearer Replay",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(first.statusCode).toBe(201);
+    const firstBody = first.json() as { player_profile_id: string; household_id: string; device_token: string };
+
+    const second = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      headers: { authorization: `Bearer ${firstBody.device_token}` },
+      payload: {
+        display_name: "Ignored",
+        age_band: "teen",
+        device_install_id: installId,
+      },
+    });
+    expect(second.statusCode).toBe(200);
+    const secondBody = second.json() as typeof firstBody;
+    expect(secondBody.player_profile_id).toBe(firstBody.player_profile_id);
+    expect(secondBody.household_id).toBe(firstBody.household_id);
+    expect(secondBody.device_token).not.toBe(firstBody.device_token);
+
+    const oldAuth = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${firstBody.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: firstBody.player_profile_id,
+        game_id: "game-team-wed",
+        total_reps: 1,
+      },
+    });
+    expect(oldAuth.statusCode).toBe(401);
+
+    const newAuth = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${secondBody.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: secondBody.player_profile_id,
+        game_id: "game-team-wed",
+        total_reps: 1,
+      },
+    });
+    expect(newAuth.statusCode).toBe(201);
+  });
+
+  it("replays with claim_secret proof (no Bearer)", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const secret = testClaimSecret();
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Secret Replay",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(first.statusCode).toBe(201);
+    const firstBody = first.json() as { player_profile_id: string; device_token: string };
+
+    const second = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Secret Replay Retry",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(second.statusCode).toBe(200);
+    const secondBody = second.json() as typeof firstBody;
+    expect(secondBody.player_profile_id).toBe(firstBody.player_profile_id);
+    expect(secondBody.device_token).not.toBe(firstBody.device_token);
+
+    const setRes = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${secondBody.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: secondBody.player_profile_id,
+        game_id: "game-team-wed",
+        total_reps: 2,
+      },
+    });
+    expect(setRes.statusCode).toBe(201);
+  });
+
+  it("lost-response retry with claim_secret only returns same player and a working token", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const secret = testClaimSecret();
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Lost Response",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(first.statusCode).toBe(201);
+    const firstBody = first.json() as { player_profile_id: string };
+
+    const retry = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Lost Response",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(retry.statusCode).toBe(200);
+    const retryBody = retry.json() as { player_profile_id: string; device_token: string };
+    expect(retryBody.player_profile_id).toBe(firstBody.player_profile_id);
+
+    const setRes = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${retryBody.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: retryBody.player_profile_id,
+        game_id: "game-team-wed",
+        total_reps: 1,
+      },
+    });
+    expect(setRes.statusCode).toBe(201);
+  });
+
+  it("wrong claim_secret returns 409 without revoking the active token", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const secret = testClaimSecret();
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Wrong Secret",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(first.statusCode).toBe(201);
+    const firstBody = first.json() as { player_profile_id: string; device_token: string };
+
+    const bad = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Wrong Secret",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: testClaimSecret(),
+      },
+    });
+    expect(bad.statusCode).toBe(409);
+    expectAlreadyClaimedBody(bad.json());
+
+    const stillGood = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${firstBody.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: firstBody.player_profile_id,
+        game_id: "game-team-wed",
+        total_reps: 1,
+      },
+    });
+    expect(stillGood.statusCode).toBe(201);
+  });
+
+  it("replay with another install valid Bearer returns 409", async () => {
+    if (skip) {
+      return;
+    }
+    const installA = randomUUID();
+    const installB = randomUUID();
+    const secretA = testClaimSecret();
+    const secretB = testClaimSecret();
+    await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Player A",
+        age_band: "teen",
+        device_install_id: installA,
+        claim_secret: secretA,
+      },
+    });
+    const claimB = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Player B",
+        age_band: "teen",
+        device_install_id: installB,
+        claim_secret: secretB,
+      },
+    });
+    const bodyB = claimB.json() as { device_token: string };
+
+    const cross = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      headers: { authorization: `Bearer ${bodyB.device_token}` },
+      payload: {
+        display_name: "Test Cross",
+        age_band: "teen",
+        device_install_id: installA,
+      },
+    });
+    expect(cross.statusCode).toBe(409);
+    expectAlreadyClaimedBody(cross.json());
+  });
+
+  it("replay after parent approval reports account_state approved", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const secret = testClaimSecret();
+    const claim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Approved Replay",
+        age_band: "under13",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(claim.statusCode).toBe(201);
+    const claimed = claim.json() as {
+      player_profile_id: string;
+      household_id: string;
+      parent_approval_request_id: string;
+      device_token: string;
+    };
+
+    const parentId = randomUUID();
+    const pool = getPool();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name)
+       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
+      [parentId, claimed.household_id],
+    );
+    const approve = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${claimed.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer parent:${parentId}` },
+    });
+    expect(approve.statusCode).toBe(200);
+
+    const replay = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Approved Replay",
+        age_band: "under13",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(replay.statusCode).toBe(200);
+    const replayBody = replay.json() as { account_state: string; parent_approval_request_id: string | null };
+    expect(replayBody.account_state).toBe("approved");
+    expect(replayBody.parent_approval_request_id).toBeNull();
+  });
+
+  it("concurrent first claims with shared claim_secret yield one player (201 or 200, never 503)", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const secret = testClaimSecret();
+    const payload = {
+      display_name: "Test Concurrent Claim",
+      age_band: "teen",
+      device_install_id: installId,
+      claim_secret: secret,
+    };
+    const [a, b] = await Promise.all([
+      app.inject({ method: "POST", url: "/v1/onboarding/claim", payload }),
+      app.inject({ method: "POST", url: "/v1/onboarding/claim", payload }),
+    ]);
+    expect([a.statusCode, b.statusCode].every((c) => c === 200 || c === 201)).toBe(true);
+    expect(a.statusCode).not.toBe(503);
+    expect(b.statusCode).not.toBe(503);
+    const bodyA = a.json() as { player_profile_id: string; household_id: string };
+    const bodyB = b.json() as { player_profile_id: string; household_id: string };
+    expect(bodyA.player_profile_id).toBe(bodyB.player_profile_id);
+    expect(bodyA.household_id).toBe(bodyB.household_id);
+
+    const pool = getPool();
+    const count = await pool.query(
+      `SELECT COUNT(*)::int AS c FROM device_install_claims WHERE device_install_id = $1::uuid`,
+      [installId],
+    );
+    expect(count.rows[0]?.c).toBe(1);
+  });
+
+  it("returns 401 for parent bearer with malformed UUID after parent: prefix", async () => {
+    if (skip) {
+      return;
+    }
+    const claim = await claimUnder13("Test Bad Parent UUID");
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${claim.parent_approval_request_id}/approve`,
+      headers: { authorization: "Bearer parent:00000000-0000-0000-0000-000000000000" },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("stub parent approve returns 501 when NODE_ENV is not development or test", async () => {
+    if (skip) {
+      return;
+    }
+    const claim = await claimUnder13("Test Parent Stub Gate");
+    const parentId = randomUUID();
+    const pool = getPool();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name)
+       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
+      [parentId, claim.household_id],
+    );
+
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = "staging";
+    try {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/parent/approvals/${claim.parent_approval_request_id}/approve`,
+        headers: { authorization: `Bearer parent:${parentId}` },
+      });
+      expect(res.statusCode).toBe(501);
+      expect((res.json() as { code: string }).code).toBe("not_implemented");
+    } finally {
+      if (prev === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prev;
+      }
+    }
   });
 
   it("POST /v1/onboarding/claim rejects non-object body with 400", async () => {

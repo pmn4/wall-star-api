@@ -11,6 +11,7 @@ export const ApiErrorCode = {
   notImplemented: "not_implemented",
   parentApprovalRequired: "parent_approval_required",
   inviteExpired: "invite_expired",
+  alreadyClaimed: "already_claimed",
 } as const;
 
 export type ApiErrorCode = (typeof ApiErrorCode)[keyof typeof ApiErrorCode];
