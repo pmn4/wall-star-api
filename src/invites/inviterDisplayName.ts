@@ -82,7 +82,7 @@ export async function resolvePublicInviterName(
   return resolveInviterLeaderboardDisplayName(db, playerProfileId, gameId);
 }
 
-/** Household list: always alias-shaped, never claim display_name. */
+/** Household list: alias from created_by only; never claim display_name. */
 export async function resolveHouseholdInviterName(
   db: Db,
   playerProfileId: string | null,
@@ -92,19 +92,4 @@ export async function resolveHouseholdInviterName(
     return null;
   }
   return resolveInviterLeaderboardDisplayName(db, playerProfileId, gameId);
-}
-
-/** Legacy seed rows without created_by — oldest household member as inviter candidate. */
-export async function resolveLegacyInviterPlayerId(
-  db: Db,
-  householdId: string,
-): Promise<string | null> {
-  const res = await db.query<{ id: string }>(
-    `SELECT id::text FROM player_profiles
-     WHERE household_id = $1::uuid
-     ORDER BY created_at ASC, id ASC
-     LIMIT 1`,
-    [householdId],
-  );
-  return res.rows[0]?.id ?? null;
 }

@@ -13,10 +13,18 @@ export type CreateInviteInput = {
   expiresAt: Date | null;
 };
 
-export async function insertInvite(client: PoolClient, input: CreateInviteInput) {
+export type InsertInviteResult =
+  | { row: NonNullable<Awaited<ReturnType<typeof loadInviteById>>> }
+  | { error: "unknown_game" | "community_game_mismatch" | "insert_failed" | "code_collision" };
+
+function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: string }).code === "23505";
+}
+
+export async function insertInvite(client: PoolClient, input: CreateInviteInput): Promise<InsertInviteResult> {
   const game = await resolveGameRef(input.gameIdRef);
   if (!game?.published) {
-    return { error: "unknown_game" as const };
+    return { error: "unknown_game" };
   }
   let communityId = input.communityId;
   if (!communityId) {
@@ -36,12 +44,13 @@ export async function insertInvite(client: PoolClient, input: CreateInviteInput)
       [communityId, game.id],
     );
     if (!linked.rowCount) {
-      return { error: "community_game_mismatch" as const };
+      return { error: "community_game_mismatch" };
     }
   }
 
   for (let attempt = 0; attempt < 12; attempt++) {
     const code = generateInviteCode();
+    await client.query("SAVEPOINT invite_code_insert");
     try {
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO invites (
@@ -59,20 +68,22 @@ export async function insertInvite(client: PoolClient, input: CreateInviteInput)
       );
       const id = inserted.rows[0]?.id;
       if (!id) {
-        return { error: "insert_failed" as const };
+        await client.query("ROLLBACK TO SAVEPOINT invite_code_insert");
+        return { error: "insert_failed" };
       }
+      await client.query("RELEASE SAVEPOINT invite_code_insert");
       const row = await loadInviteById(client, id);
       if (!row) {
-        return { error: "insert_failed" as const };
+        return { error: "insert_failed" };
       }
       return { row };
     } catch (err: unknown) {
-      const code = (err as { code?: string }).code;
-      if (code === "23505") {
+      await client.query("ROLLBACK TO SAVEPOINT invite_code_insert");
+      if (isUniqueViolation(err)) {
         continue;
       }
       throw err;
     }
   }
-  return { error: "code_collision" as const };
+  return { error: "code_collision" };
 }

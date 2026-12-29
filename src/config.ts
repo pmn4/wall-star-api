@@ -40,7 +40,11 @@ export const config = {
     /** POST /v1/invites (per device token hash). */
     inviteCreateDeviceMax: Number(process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX ?? "10"),
     inviteCreateDeviceWindow: process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_WINDOW ?? "1 minute",
+<<<<<<< HEAD
     /** GET resolve / POST retry on invites (per client IP). */
+=======
+    /** GET resolve + POST retry (per client IP). */
+>>>>>>> 943d6ba (Address review: invite expiry, collisions, rate limits, legacy inviters)
     invitePublicReadMax: Number(process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX ?? "120"),
     invitePublicReadWindow: process.env.INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW ?? "1 minute",
   },

@@ -57,6 +57,11 @@ Per client IP via `@fastify/rate-limit` (defaults overridable by env):
 |--------|----------------|-----|
 | `GET /v1/bootstrap`, `GET /v1/games/:gameId`, `GET /v1/games/:gameId/leaderboard`, `GET /v1/communities`, `GET /v1/communities/:communityId` | 120 / 1 minute | `PUBLIC_READ_RATE_LIMIT_MAX`, `PUBLIC_READ_RATE_LIMIT_WINDOW` |
 | `POST /v1/onboarding/claim` | 30 / 1 minute | `ONBOARDING_CLAIM_RATE_LIMIT_MAX`, `ONBOARDING_CLAIM_RATE_LIMIT_WINDOW` |
+<<<<<<< HEAD
 | `POST /v1/communities/:communityId/join`, `POST /v1/communities/:communityId/leave` | 60 / 1 minute | `COMMUNITY_MUTATION_RATE_LIMIT_MAX`, `COMMUNITY_MUTATION_RATE_LIMIT_WINDOW` |
 | `POST /v1/invites` | 20 / 1 minute (IP) and 10 / 1 minute (device token) | `INVITE_CREATE_RATE_LIMIT_*`, `INVITE_CREATE_DEVICE_RATE_LIMIT_*` |
 | `GET /v1/invites/resolve/:code`, `POST /v1/invites/:id/retry` | 120 / 1 minute (IP) | `INVITE_PUBLIC_READ_RATE_LIMIT_MAX`, `INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW` |
+=======
+| `POST /v1/invites` | 20 / 1 minute (IP) and 10 / 1 minute (device token) | `INVITE_CREATE_RATE_LIMIT_*`, `INVITE_CREATE_DEVICE_RATE_LIMIT_*` |
+| `GET /v1/invites/resolve/:code`, `POST /v1/invites/:id/retry` | 120 / 1 minute (IP) | `INVITE_PUBLIC_READ_RATE_LIMIT_MAX`, `INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW` |
+>>>>>>> 943d6ba (Address review: invite expiry, collisions, rate limits, legacy inviters)

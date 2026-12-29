@@ -385,7 +385,7 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
             const bumped = await client.query(
               `UPDATE invites SET use_count = use_count + 1
                WHERE UPPER(code) = UPPER($1)
-                 AND (expires_at IS NULL OR expires_at > now())
+                 AND NOT (expires_at IS NOT NULL AND expires_at <= now())
                  AND (max_uses IS NULL OR (max_uses > 0 AND use_count < max_uses))
                RETURNING id`,
               [inviteCode],

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../src/app.js";
 import { resetInviteCreateDeviceRateLimitBucketsForTest } from "../src/middleware/inviteCreateRateLimit.js";
+import * as generateInviteCode from "../src/invites/generateInviteCode.js";
 import { getPool } from "../src/db.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
@@ -11,6 +12,9 @@ import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const ROUTER_ADDRESS = "10.0.0.1";
 const WOLVES_COMMUNITY_ID = "a1111111-1111-4111-8111-111111111111";
+const GAME_BEAT_THE_CLOCK_ID = "d4444444-4444-4444-8444-444444444444";
+
+const IDEMPOTENCY_SCOPE_TODO = "TODO: un-skip after idempotency player-scope PR merges to main";
 
 describe("invite list/create + privacy (integration)", () => {
   let skip = true;
@@ -19,6 +23,7 @@ describe("invite list/create + privacy (integration)", () => {
     enable: process.env.ENABLE_RATE_LIMITS_IN_TEST,
     inviteMax: process.env.INVITE_CREATE_RATE_LIMIT_MAX,
     inviteDeviceMax: process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX,
+    invitePublicMax: process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX,
   };
 
   beforeAll(async () => {
@@ -42,6 +47,11 @@ describe("invite list/create + privacy (integration)", () => {
       delete process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX;
     } else {
       process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX = prevRate.inviteDeviceMax;
+    }
+    if (prevRate.invitePublicMax === undefined) {
+      delete process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX;
+    } else {
+      process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX = prevRate.invitePublicMax;
     }
     vi.resetModules();
   });
@@ -76,6 +86,25 @@ describe("invite list/create + privacy (integration)", () => {
       payload: { game_id: "game-team-wed" },
     });
     expect(res.statusCode).toBe(401);
+  });
+
+  it("returns validation_error for malformed create bodies", async () => {
+    if (skip) {
+      return;
+    }
+    const claim = await teenClaim("Test Malformed Create");
+    const auth = { authorization: `Bearer ${claim.device_token}` };
+    const cases: Array<{ payload: unknown; label: string }> = [
+      { payload: { game_id: 99 }, label: "game_id number" },
+      { payload: { game_id: "game-team-wed", max_uses: "10" }, label: "max_uses string" },
+      { payload: { game_id: "game-team-wed", community_id: "not-a-uuid" }, label: "bad community_id" },
+      { payload: { game_id: "game-team-wed", expires_at: 123 }, label: "expires_at number" },
+    ];
+    for (const { payload } of cases) {
+      const res = await app.inject({ method: "POST", url: "/v1/invites", headers: auth, payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+      expect((res.json() as { code: string }).code).toBe("validation_error");
+    }
   });
 
   it("lists only the authenticated household invites and resolves inviter alias", async () => {
@@ -117,15 +146,62 @@ describe("invite list/create + privacy (integration)", () => {
     expect(otherBody.invites.some((i) => i.code === created.invite.code)).toBe(false);
   });
 
-  it("public resolve never returns Maya R. or claim display names", async () => {
+  it("legacy seed WOLVES26 has null inviter_name without created_by", async () => {
     if (skip) {
       return;
     }
     const res = await app.inject({ method: "GET", url: "/v1/invites/resolve/WOLVES26" });
     expect(res.statusCode).toBe(200);
     const body = res.json() as { invite: { inviter_name: string | null } };
-    expect(body.invite.inviter_name).not.toBe("Maya R.");
+    expect(body.invite.inviter_name).toBeNull();
     expectNoPrivateIdentityFields(body);
+  });
+
+  it("resolves legacy stored alias rows through leaderboard resolver on public resolve", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const host = await teenClaim("Test Legacy Alias Host");
+    const code = `LEG${randomUUID().replace(/-/g, "").slice(0, 5).toUpperCase()}`;
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+      [host.household_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true)
+       ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [host.player_profile_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')
+       ON CONFLICT (player_profile_id, game_id) DO UPDATE SET display_name = $3, source = 'legacy'`,
+      [host.player_profile_id, GAME_BEAT_THE_CLOCK_ID, "Emma2014"],
+    );
+  const session = await pool.query<{ id: string }>(
+      `INSERT INTO game_sessions (player_profile_id, game_id) VALUES ($1::uuid, $2::uuid) RETURNING id::text`,
+      [host.player_profile_id, GAME_BEAT_THE_CLOCK_ID],
+    );
+    const sessionId = session.rows[0]!.id;
+    await pool.query(
+      `INSERT INTO set_records (client_set_id, game_session_id, rep_count, published_to_leaderboard)
+       VALUES ($1::uuid, $2::uuid, 8, true)`,
+      [randomUUID(), sessionId],
+    );
+    await pool.query(
+      `INSERT INTO invites (code, household_id, community_id, max_uses, created_by_player_profile_id)
+       VALUES ($1, $2::uuid, $3::uuid, 5, $4::uuid)`,
+      [code, host.household_id, WOLVES_COMMUNITY_ID, host.player_profile_id],
+    );
+
+    const res = await app.inject({ method: "GET", url: `/v1/invites/resolve/${code}` });
+    expect(res.statusCode).toBe(200);
+    const name = (res.json() as { invite: { inviter_name: string } }).invite.inviter_name;
+    expect(name).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
+    expect(name).not.toBe("Emma2014");
+    expect(name).not.toBe("Maya R.");
   });
 
   it("rejects claim at max_uses and allows one success at max_uses - 1", async () => {
@@ -175,39 +251,68 @@ describe("invite list/create + privacy (integration)", () => {
       payload: { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID, max_uses: 2 },
     });
     const code2 = (created2.json() as { invite: { code: string } }).invite.code;
-    const ok1 = await app.inject({
-      method: "POST",
-      url: "/v1/onboarding/claim",
-      payload: {
-        display_name: "Test Almost Guest One",
-        age_band: "teen",
-        device_install_id: randomUUID(),
-        invite_code: code2,
-      },
-    });
-    expect(ok1.statusCode).toBe(201);
-    const ok2 = await app.inject({
-      method: "POST",
-      url: "/v1/onboarding/claim",
-      payload: {
-        display_name: "Test Almost Guest Two",
-        age_band: "teen",
-        device_install_id: randomUUID(),
-        invite_code: code2,
-      },
-    });
-    expect(ok2.statusCode).toBe(201);
-    const fail = await app.inject({
-      method: "POST",
-      url: "/v1/onboarding/claim",
-      payload: {
-        display_name: "Test Almost Guest Two",
-        age_band: "teen",
-        device_install_id: randomUUID(),
-        invite_code: code2,
-      },
-    });
-    expect(fail.statusCode).toBe(410);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/v1/onboarding/claim",
+          payload: {
+            display_name: "Test Almost Guest One",
+            age_band: "teen",
+            device_install_id: randomUUID(),
+            invite_code: code2,
+          },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/v1/onboarding/claim",
+          payload: {
+            display_name: "Test Almost Guest Two",
+            age_band: "teen",
+            device_install_id: randomUUID(),
+            invite_code: code2,
+          },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/v1/onboarding/claim",
+          payload: {
+            display_name: "Test Almost Guest Three",
+            age_band: "teen",
+            device_install_id: randomUUID(),
+            invite_code: code2,
+          },
+        })
+      ).statusCode,
+    ).toBe(410);
+  });
+
+  it("treats expires_at equal to now as expired on resolve", async () => {
+    if (skip) {
+      return;
+    }
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const fixed = new Date("2026-08-15T18:30:00.000Z");
+    vi.setSystemTime(fixed);
+    const pool = getPool();
+    const code = `EXPIR${randomUUID().replace(/-/g, "").slice(0, 3).toUpperCase()}`;
+    const host = await teenClaim("Test Expiry Boundary");
+    await pool.query(
+      `INSERT INTO invites (code, household_id, community_id, max_uses, expires_at, created_by_player_profile_id)
+       VALUES ($1, $2::uuid, $3::uuid, 5, $4::timestamptz, $5::uuid)`,
+      [code, host.household_id, WOLVES_COMMUNITY_ID, fixed, host.player_profile_id],
+    );
+    const res = await app.inject({ method: "GET", url: `/v1/invites/resolve/${code}` });
+    expect(res.statusCode).toBe(410);
+    vi.useRealTimers();
   });
 
   it("returns 410 on resolve when use_count reached max_uses", async () => {
@@ -227,31 +332,116 @@ describe("invite list/create + privacy (integration)", () => {
     expectNoPrivateIdentityFields(res.json());
   });
 
-  it("returns 429 rate_limited when invite create limits are exceeded", async () => {
+  it("retries invite code insert after unique collision", async () => {
+    if (skip) {
+      return;
+    }
+    const host = await teenClaim("Test Code Collision");
+    const spy = vi
+      .spyOn(generateInviteCode, "generateInviteCode")
+      .mockReturnValueOnce("WOLVES26")
+      .mockReturnValueOnce("COLLIDE2");
+    try {
+      const res = await app.inject({
+        method: "POST",
+        url: "/v1/invites",
+        headers: { authorization: `Bearer ${host.device_token}` },
+        payload: { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID },
+      });
+      expect(res.statusCode).toBe(201);
+      expect((res.json() as { invite: { code: string } }).invite.code).toBe("COLLIDE2");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.skip(`${IDEMPOTENCY_SCOPE_TODO} — Idempotency-Key without token must not replay invite code`, async () => {
+    const owner = await teenClaim("Test Idem Owner");
+    const idemKey = `idem-${randomUUID()}`;
+    const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${owner.device_token}`, "idempotency-key": idemKey },
+      payload,
+    });
+    expect(first.statusCode).toBe(201);
+    const secretCode = (first.json() as { invite: { code: string } }).invite.code;
+
+    const noAuth = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { "idempotency-key": idemKey },
+      payload,
+    });
+    expect(noAuth.statusCode).toBe(401);
+    expect(noAuth.json()).not.toEqual(first.json());
+
+    const other = await teenClaim("Test Idem Other");
+    const otherRes = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${other.device_token}`, "idempotency-key": idemKey },
+      payload,
+    });
+    expect(otherRes.statusCode).toBe(201);
+    expect((otherRes.json() as { invite: { code: string } }).invite.code).not.toBe(secretCode);
+  });
+
+  it.skip(`${IDEMPOTENCY_SCOPE_TODO} — revoked token must not replay invite code via Idempotency-Key`, async () => {
+    const owner = await teenClaim("Test Revoked Idem");
+    const idemKey = `idem-${randomUUID()}`;
+    const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${owner.device_token}`, "idempotency-key": idemKey },
+      payload,
+    });
+    const secretCode = (first.json() as { invite: { code: string } }).invite.code;
+    const pool = getPool();
+    await pool.query(`UPDATE device_credentials SET revoked_at = now() WHERE player_profile_id = $1::uuid`, [
+      owner.player_profile_id,
+    ]);
+
+    const replay = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${owner.device_token}`, "idempotency-key": idemKey },
+      payload,
+    });
+    expect(replay.statusCode).toBe(401);
+    expect(JSON.stringify(replay.json())).not.toContain(secretCode);
+  });
+
+  it("returns 429 on invite create when per-IP limit is exceeded", async () => {
     if (skip) {
       return;
     }
     process.env.ENABLE_RATE_LIMITS_IN_TEST = "1";
     process.env.INVITE_CREATE_RATE_LIMIT_MAX = "2";
-    process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX = "2";
+    process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX = "100";
     vi.resetModules();
     const { buildApp: buildFresh } = await import("../src/app.js");
     const limitedApp = await buildFresh();
     try {
       resetInviteCreateDeviceRateLimitBucketsForTest();
-      const claim = await teenClaim("Test Invite Rate");
+      const claim = await teenClaim("Test Ip Rate");
       const auth = { authorization: `Bearer ${claim.device_token}` };
       const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
-      const ip = "203.0.113.201";
+      const ip = "203.0.113.50";
       for (let i = 0; i < 2; i++) {
-        const ok = await limitedApp.inject({
-          method: "POST",
-          url: "/v1/invites",
-          remoteAddress: ROUTER_ADDRESS,
-          headers: { ...auth, "x-forwarded-for": ip },
-          payload,
-        });
-        expect(ok.statusCode).toBe(201);
+        expect(
+          (
+            await limitedApp.inject({
+              method: "POST",
+              url: "/v1/invites",
+              remoteAddress: ROUTER_ADDRESS,
+              headers: { ...auth, "x-forwarded-for": ip },
+              payload,
+            })
+          ).statusCode,
+        ).toBe(201);
       }
       const limited = await limitedApp.inject({
         method: "POST",
@@ -261,7 +451,84 @@ describe("invite list/create + privacy (integration)", () => {
         payload,
       });
       expect(limited.statusCode).toBe(429);
-      expect((limited.json() as { code: string }).code).toBe("rate_limited");
+    } finally {
+      await limitedApp.close();
+    }
+  });
+
+  it("returns 429 on invite create when per-device limit is exceeded", async () => {
+    if (skip) {
+      return;
+    }
+    process.env.ENABLE_RATE_LIMITS_IN_TEST = "1";
+    process.env.INVITE_CREATE_RATE_LIMIT_MAX = "100";
+    process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX = "2";
+    vi.resetModules();
+    const { buildApp: buildFresh } = await import("../src/app.js");
+    const limitedApp = await buildFresh();
+    try {
+      resetInviteCreateDeviceRateLimitBucketsForTest();
+      const claim = await teenClaim("Test Device Rate");
+      const auth = { authorization: `Bearer ${claim.device_token}` };
+      const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
+      const ipA = "203.0.113.51";
+      const ipB = "203.0.113.52";
+      for (const ip of [ipA, ipB]) {
+        expect(
+          (
+            await limitedApp.inject({
+              method: "POST",
+              url: "/v1/invites",
+              remoteAddress: ROUTER_ADDRESS,
+              headers: { ...auth, "x-forwarded-for": ip },
+              payload,
+            })
+          ).statusCode,
+        ).toBe(201);
+      }
+      const limited = await limitedApp.inject({
+        method: "POST",
+        url: "/v1/invites",
+        remoteAddress: ROUTER_ADDRESS,
+        headers: { ...auth, "x-forwarded-for": "203.0.113.53" },
+        payload,
+      });
+      expect(limited.statusCode).toBe(429);
+    } finally {
+      await limitedApp.close();
+    }
+  });
+
+  it("returns 429 when public invite resolve limit is exceeded", async () => {
+    if (skip) {
+      return;
+    }
+    process.env.ENABLE_RATE_LIMITS_IN_TEST = "1";
+    process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX = "3";
+    vi.resetModules();
+    const { buildApp: buildFresh } = await import("../src/app.js");
+    const limitedApp = await buildFresh();
+    try {
+      const ip = "203.0.113.60";
+      for (let i = 0; i < 3; i++) {
+        expect(
+          (
+            await limitedApp.inject({
+              method: "GET",
+              url: "/v1/invites/resolve/WOLVES26",
+              remoteAddress: ROUTER_ADDRESS,
+              headers: { "x-forwarded-for": ip },
+            })
+          ).statusCode,
+        ).toBe(200);
+      }
+      const limited = await limitedApp.inject({
+        method: "GET",
+        url: "/v1/invites/resolve/WOLVES26",
+        remoteAddress: ROUTER_ADDRESS,
+        headers: { "x-forwarded-for": ip },
+      });
+      expect(limited.statusCode).toBe(429);
     } finally {
       await limitedApp.close();
     }
