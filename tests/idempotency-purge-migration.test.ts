@@ -39,16 +39,24 @@ describe("idempotency secret-cache purge SQL", () => {
     await pool.query(
       `INSERT INTO idempotency_keys (
          principal_id, route, idempotency_key, body_hash,
-         response_status, response_body, expires_at
-       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, now() + interval '1 day')`,
-      [secretKey, route, "idem-secret", "hash1", 201, JSON.stringify({ device_token: "wst_deadbeef" })],
+         response_status, response_body, expires_at, owner_token, reserved_at
+       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, now() + interval '1 day', $7, now())`,
+      [
+        secretKey,
+        route,
+        "idem-secret",
+        "hash1",
+        201,
+        JSON.stringify({ device_token: "wst_deadbeef" }),
+        `purge-owner-${secretKey}`,
+      ],
     );
     await pool.query(
       `INSERT INTO idempotency_keys (
          principal_id, route, idempotency_key, body_hash,
-         response_status, response_body, expires_at
-       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, now() + interval '1 day')`,
-      [safeKey, route, "idem-safe", "hash2", 200, JSON.stringify({ status: "posted" })],
+         response_status, response_body, expires_at, owner_token, reserved_at
+       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, now() + interval '1 day', $7, now())`,
+      [safeKey, route, "idem-safe", "hash2", 200, JSON.stringify({ status: "posted" }), `purge-owner-${safeKey}`],
     );
 
     await pool.query(PURGE_SQL);
