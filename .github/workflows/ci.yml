@@ -39,21 +39,37 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
-      - name: Fetch PR base for migration checks
-        if: github.event_name == 'pull_request'
+      - name: Resolve migration comparison ref
+        id: migration_base
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "ref=origin/${BASE_REF}" >> "$GITHUB_OUTPUT"
+            echo "fetch_pr_base=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            BEFORE="${{ github.event.before }}"
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              BEFORE="HEAD~1"
+            fi
+            echo "ref=${BEFORE}" >> "$GITHUB_OUTPUT"
+            echo "fetch_pr_base=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch migration comparison ref
+        if: steps.migration_base.outputs.fetch_pr_base == 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: git fetch origin "$BASE_REF"
       - name: Check migration timestamp order
-        if: github.event_name == 'pull_request'
+        if: steps.migration_base.outputs.ref != ''
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: npm run ci:check-migration-order -- --base "origin/${BASE_REF}"
+          MIGRATION_BASE_REF: ${{ steps.migration_base.outputs.ref }}
+        run: npm run ci:check-migration-order -- --base "$MIGRATION_BASE_REF"
       - name: Prove migration upgrade path
-        if: github.event_name == 'pull_request'
+        if: steps.migration_base.outputs.ref != ''
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: bash scripts/ci/prove-migration-upgrade.sh "origin/${BASE_REF}"
+          MIGRATION_BASE_REF: ${{ steps.migration_base.outputs.ref }}
+        run: bash scripts/ci/prove-migration-upgrade.sh "$MIGRATION_BASE_REF"
       # Schema must exist before integration tests hit Postgres in CI.
       - run: npm run migrate
       - run: npm test
