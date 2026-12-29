@@ -9,6 +9,7 @@ import { registerBadgeRoutes } from "./routes/badges.js";
 import { registerBootstrapRoutes } from "./routes/bootstrap.js";
 import { registerGameRoutes } from "./routes/games.js";
 import { registerHealthRoutes } from "./routes/health.js";
+import { registerFeedRoutes } from "./routes/feed.js";
 import { registerInviteRoutes } from "./routes/invites.js";
 import { registerOnboardingRoutes } from "./routes/onboarding.js";
 import { registerParentRoutes } from "./routes/parent.js";
@@ -59,6 +60,7 @@ export async function buildApp() {
   await registerBadgeRoutes(app);
   await registerOnboardingRoutes(app);
   await registerParentRoutes(app);
+  await registerFeedRoutes(app);
   await registerV1Routes(app);
   await registerAdminRoutes(app);
 
