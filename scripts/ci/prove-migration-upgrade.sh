@@ -11,6 +11,37 @@ if ! git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
   exit 1
 fi
 
+database_url_host() {
+  local url="$1"
+  local without_scheme="${url#*://}"
+  local after_auth="${without_scheme#*@}"
+  if [ "$after_auth" = "$without_scheme" ]; then
+    after_auth="$without_scheme"
+  fi
+  local hostport="${after_auth%%/*}"
+  echo "${hostport%%:*}"
+}
+
+assert_disposable_database() {
+  local url="${DATABASE_URL_MIGRATE:-${DATABASE_URL:-}}"
+  if [ -z "$url" ]; then
+    echo "prove-migration-upgrade: DATABASE_URL or DATABASE_URL_MIGRATE must be set" >&2
+    exit 1
+  fi
+  local host
+  host="$(database_url_host "$url")"
+  if [ "$host" = "localhost" ] || [ "$host" = "127.0.0.1" ]; then
+    return 0
+  fi
+  if [ "${CI:-}" = "true" ] && { [ "$host" = "localhost" ] || [ "$host" = "127.0.0.1" ]; }; then
+    return 0
+  fi
+  echo "prove-migration-upgrade: refusing to run against database host \"${host}\". Use localhost or 127.0.0.1, or set CI=true with the CI Postgres service URL." >&2
+  exit 1
+}
+
+assert_disposable_database
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
