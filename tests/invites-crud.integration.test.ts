@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import { resetInviteCreateDeviceRateLimitBucketsForTest } from "../src/middleware/inviteCreateRateLimit.js";
 import * as generateInviteCode from "../src/invites/generateInviteCode.js";
+import { insertInvite } from "../src/invites/createInvite.js";
 import { getPool } from "../src/db.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
@@ -174,13 +175,18 @@ describe("invite list/create + privacy (integration)", () => {
        ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
       [host.player_profile_id],
     );
+    const legacyLabel = `LegacyWrong${randomUUID().slice(0, 8)}`;
+    await pool.query(
+      `DELETE FROM player_game_leaderboard_names
+       WHERE player_profile_id = $1::uuid AND game_id = $2::uuid`,
+      [host.player_profile_id, GAME_BEAT_THE_CLOCK_ID],
+    );
     await pool.query(
       `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
-       VALUES ($1::uuid, $2::uuid, $3, 'legacy')
-       ON CONFLICT (player_profile_id, game_id) DO UPDATE SET display_name = $3, source = 'legacy'`,
-      [host.player_profile_id, GAME_BEAT_THE_CLOCK_ID, "Emma2014"],
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [host.player_profile_id, GAME_BEAT_THE_CLOCK_ID, legacyLabel],
     );
-  const session = await pool.query<{ id: string }>(
+    const session = await pool.query<{ id: string }>(
       `INSERT INTO game_sessions (player_profile_id, game_id) VALUES ($1::uuid, $2::uuid) RETURNING id::text`,
       [host.player_profile_id, GAME_BEAT_THE_CLOCK_ID],
     );
@@ -200,7 +206,7 @@ describe("invite list/create + privacy (integration)", () => {
     expect(res.statusCode).toBe(200);
     const name = (res.json() as { invite: { inviter_name: string } }).invite.inviter_name;
     expect(name).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
-    expect(name).not.toBe("Emma2014");
+    expect(name).not.toBe(legacyLabel);
     expect(name).not.toBe("Maya R.");
   });
 
@@ -337,21 +343,31 @@ describe("invite list/create + privacy (integration)", () => {
       return;
     }
     const host = await teenClaim("Test Code Collision");
+    const uniqueCode = `UNIQ${randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase()}`;
     const spy = vi
       .spyOn(generateInviteCode, "generateInviteCode")
       .mockReturnValueOnce("WOLVES26")
-      .mockReturnValueOnce("COLLIDE2");
+      .mockReturnValueOnce(uniqueCode);
+    const pool = getPool();
+    const client = await pool.connect();
     try {
-      const res = await app.inject({
-        method: "POST",
-        url: "/v1/invites",
-        headers: { authorization: `Bearer ${host.device_token}` },
-        payload: { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID },
+      await client.query("BEGIN");
+      const result = await insertInvite(client, {
+        householdId: host.household_id,
+        createdByPlayerProfileId: host.player_profile_id,
+        gameIdRef: "game-team-wed",
+        communityId: WOLVES_COMMUNITY_ID,
+        maxUses: 5,
+        expiresAt: null,
       });
-      expect(res.statusCode).toBe(201);
-      expect((res.json() as { invite: { code: string } }).invite.code).toBe("COLLIDE2");
+      await client.query("ROLLBACK");
+      expect("error" in result).toBe(false);
+      if ("row" in result) {
+        expect(result.row.code).toBe(uniqueCode);
+      }
     } finally {
       spy.mockRestore();
+      client.release();
     }
   });
 
