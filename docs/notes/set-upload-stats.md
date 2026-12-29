@@ -40,6 +40,8 @@ Example: sets on Mon, Tue, Wed → `3`. No set Thu; set Fri → `1`. Two sets sa
 | Field | Rule |
 |-------|------|
 | `duration_seconds` | Optional; when provided must be an integer **1–86_400** (seconds per day). Omission stores `NULL` (no server default) and does not count toward duration-based badges. |
+
+**Admin (`/admin/api/sets`):** `durationSeconds` is `number | null` on set list/detail JSON when the row has no stored duration (omitted client upload or legacy ambiguous rows). The admin UI shows `—` for null.
 | `total_reps` | Non-negative integer up to `2_147_483_647` (int4 column max). |
 
 ## Leaderboard alias on upload
