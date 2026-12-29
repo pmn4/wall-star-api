@@ -65,10 +65,7 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
   );
   registerStub(app, "PATCH", "/v1/parent/settings");
 
-  // §4.6 — communities, feed, badges
-  registerStub(app, "GET", "/v1/communities");
-  registerStub(app, "GET", "/v1/communities/:communityId");
-  registerStub(app, "POST", "/v1/communities/:communityId/join");
+  // §4.6 — communities (registerCommunityRoutes), feed, badges
   registerStub(app, "GET", "/v1/feed");
   // POST /v1/feed/:eventId/reactions — registerFeedRoutes in app.ts
   registerStub(app, "GET", "/v1/badges");
