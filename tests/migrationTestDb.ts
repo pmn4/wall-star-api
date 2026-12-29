@@ -9,6 +9,15 @@ import pg from "pg";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const branchMigrationsDir = path.join(repoRoot, "migrations");
+const mainRef = "origin/main";
+
+function ensureOriginMainRef(): void {
+  try {
+    execSync(`git rev-parse --verify ${mainRef}`, { cwd: repoRoot, stdio: "pipe" });
+  } catch {
+    execSync("git fetch origin main --depth=1", { cwd: repoRoot, stdio: "pipe" });
+  }
+}
 
 /** New migrations must sort after every file on origin/main (reserve lower bands for open PRs). */
 export const NEXT_MIGRATION_TIMESTAMP_FLOOR = 1735067400000;
@@ -39,17 +48,29 @@ export function runMigrations(
  * Extracts origin/main migrations into a temp directory (for upgrade-from-main tests).
  */
 export function materializeOriginMainMigrationsDir(): string {
+  ensureOriginMainRef();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wallstar-main-migrations-"));
-  execSync(`git archive origin/main migrations | tar -x -C "${tmpRoot}"`, {
+  const migrationsOut = path.join(tmpRoot, "migrations");
+  fs.mkdirSync(migrationsOut, { recursive: true });
+  const listing = execSync(`git ls-tree --name-only ${mainRef} migrations/`, {
     cwd: repoRoot,
-    stdio: "pipe",
-  });
-  return path.join(tmpRoot, "migrations");
+    encoding: "utf8",
+  })
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  for (const entry of listing) {
+    const basename = entry.replace(/^migrations\//, "");
+    const content = execSync(`git show ${mainRef}:${entry}`, { cwd: repoRoot });
+    fs.writeFileSync(path.join(migrationsOut, basename), content);
+  }
+  return migrationsOut;
 }
 
 /** Migration basenames present on this branch but not on origin/main. */
 export function branchOnlyMigrationBasenames(): string[] {
-  const mainListing = execSync("git ls-tree --name-only origin/main migrations/", {
+  ensureOriginMainRef();
+  const mainListing = execSync(`git ls-tree --name-only ${mainRef} migrations/`, {
     cwd: repoRoot,
     encoding: "utf8",
   });
