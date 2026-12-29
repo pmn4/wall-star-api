@@ -376,6 +376,21 @@ export async function registerIdempotency(app: FastifyInstance): Promise<void> {
             });
             return;
           }
+          const afterWait = await loadCacheRow(pool, principalId, route, idempotencyKey);
+          if (afterWait && afterWait.response_status !== RESERVATION_STATUS && !rowIsExpired(afterWait)) {
+            const outcome = await replayOrReject(
+              pool,
+              afterWait,
+              bodyHash,
+              reply,
+              principalId,
+              route,
+              idempotencyKey,
+            );
+            if (outcome === "replayed" || outcome === "conflict") {
+              return;
+            }
+          }
           sendInProgress(reply);
           return;
         }

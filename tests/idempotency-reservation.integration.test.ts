@@ -209,5 +209,56 @@ describe(
     expect(replay.headers["idempotency-replayed"]).toBe("true");
     expect((replay.json() as { ok: boolean }).ok).toBe(true);
   });
+
+  it("replays a completed row instead of 409 when acquire fails after wait", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const key = idemKey();
+    mode = "hold";
+    releaseHold = null;
+
+    const inFlight = app.inject({
+      method: "POST",
+      url: "/v1/test/idempotency/harness",
+      headers: { "idempotency-key": key },
+      payload: { n: 5 },
+    });
+
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const pending = await pool.query(
+        `SELECT response_status FROM idempotency_keys WHERE principal_id = $1 AND idempotency_key = $2`,
+        [TEST_PRINCIPAL, key],
+      );
+      if (pending.rows[0]?.response_status === 0) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    await pool.query(
+      `UPDATE idempotency_keys
+       SET response_status = 201,
+           response_body = $3::jsonb,
+           reserved_at = now() - interval '2 minutes'
+       WHERE principal_id = $1 AND idempotency_key = $2`,
+      [TEST_PRINCIPAL, key, JSON.stringify({ ok: "completed-while-waiting" })],
+    );
+
+    mode = "ok";
+    const waiter = await app.inject({
+      method: "POST",
+      url: "/v1/test/idempotency/harness",
+      headers: { "idempotency-key": key },
+      payload: { n: 5 },
+    });
+    expect(waiter.statusCode).toBe(201);
+    expect(waiter.headers["idempotency-replayed"]).toBe("true");
+    expect((waiter.json() as { ok: string }).ok).toBe("completed-while-waiting");
+
+    releaseHold?.();
+    await inFlight;
+  });
   },
 );

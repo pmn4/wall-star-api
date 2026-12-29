@@ -19,6 +19,7 @@ describe("idempotency principal-scope migration roundtrip", () => {
       await withIsolatedDatabase(baseUrl, async (url) => {
         runMigrations(url, "up 1735067110000 --timestamp");
         const pool = new pg.Pool({ connectionString: url });
+        try {
         await pool.query(
           `INSERT INTO idempotency_keys (
              principal_id, route, idempotency_key, body_hash,
@@ -62,7 +63,9 @@ describe("idempotency principal-scope migration roundtrip", () => {
         expect(afterUp.rows.map((r) => r.column_name)).not.toContain("key");
 
         runMigrations(url, "up");
-        await pool.end();
+        } finally {
+          await pool.end();
+        }
       });
     },
     120_000,
