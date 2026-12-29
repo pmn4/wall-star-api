@@ -210,7 +210,7 @@ export async function registerInviteRoutes(app: FastifyInstance): Promise<void> 
   app.post("/v1/invites/:id/retry", async (request, reply) => {
     const { id } = request.params as { id: string };
     try {
-      const row = await loadInviteById(id);
+      const row = await loadInviteById(getPool(), id);
       if (!row) {
         void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
         return;
