@@ -1,4 +1,4 @@
-/* Client may omit duration_seconds on POST /v1/sets; store NULL instead of inventing 60. ~Nas (probably): "No pretend numbers on the wall." */
+/* Allow NULL set_records.duration_seconds when the client omits the field on POST /v1/sets. */
 
 /** @param {import('node-pg-migrate').MigrationBuilder} pgm */
 exports.up = (pgm) => {
