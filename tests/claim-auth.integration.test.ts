@@ -6,8 +6,6 @@ import { buildApp } from "../src/app.js";
 import { getPool } from "../src/db.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
-const FAKE_DEVICE_ID = "c1111111-1111-4111-8111-111111111111";
-
 describe("claim + device token auth (integration)", () => {
   let skip = true;
   let app: Awaited<ReturnType<typeof buildApp>>;
@@ -21,14 +19,18 @@ describe("claim + device token auth (integration)", () => {
     await app.close();
   });
 
-  async function claimUnder13(displayName = "Test Wall Star 42", ageBand = "under13") {
+  async function claimUnder13(
+    displayName = "Test Wall Star 42",
+    ageBand = "under13",
+    deviceInstallId: string | undefined = randomUUID(),
+  ) {
     const res = await app.inject({
       method: "POST",
       url: "/v1/onboarding/claim",
       payload: {
         display_name: displayName,
         age_band: ageBand,
-        device_install_id: FAKE_DEVICE_ID,
+        ...(deviceInstallId ? { device_install_id: deviceInstallId } : {}),
       },
     });
     expect(res.statusCode).toBe(201);
@@ -96,6 +98,170 @@ describe("claim + device token auth (integration)", () => {
     });
     expect(res.statusCode).toBe(410);
     expect((res.json() as { code: string }).code).toBe("invite_expired");
+  });
+
+  it("rejects non-string age_band with 400 validation_error", async () => {
+    if (skip) {
+      return;
+    }
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Non String Age",
+        age_band: 12,
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect((res.json() as { code: string }).code).toBe("validation_error");
+  });
+
+  it("replays claim for same device_install_id without duplicate player (token rotation)", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Idempotent Claim",
+        age_band: "under13",
+        device_install_id: installId,
+      },
+    });
+    expect(first.statusCode).toBe(201);
+    const firstBody = first.json() as {
+      player_profile_id: string;
+      household_id: string;
+      device_token: string;
+      parent_approval_request_id: string;
+    };
+
+    const second = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Idempotent Claim Retry",
+        age_band: "under13",
+        device_install_id: installId,
+      },
+    });
+    expect(second.statusCode).toBe(200);
+    const secondBody = second.json() as typeof firstBody;
+
+    expect(secondBody.player_profile_id).toBe(firstBody.player_profile_id);
+    expect(secondBody.household_id).toBe(firstBody.household_id);
+    expect(secondBody.parent_approval_request_id).toBe(firstBody.parent_approval_request_id);
+    expect(secondBody.device_token).not.toBe(firstBody.device_token);
+
+    const pool = getPool();
+    const players = await pool.query(
+      `SELECT COUNT(*)::int AS c FROM player_profiles pp
+       INNER JOIN device_install_claims dic ON dic.player_profile_id = pp.id
+       WHERE dic.device_install_id = $1::uuid`,
+      [installId],
+    );
+    expect(players.rows[0]?.c).toBe(1);
+
+    const oldTokenSet = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${firstBody.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: firstBody.player_profile_id,
+        game_id: "game-team-wed",
+        total_reps: 1,
+      },
+    });
+    expect(oldTokenSet.statusCode).toBe(401);
+
+    const newTokenSet = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${secondBody.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: secondBody.player_profile_id,
+        game_id: "game-team-wed",
+        total_reps: 1,
+      },
+    });
+    expect(newTokenSet.statusCode).toBe(201);
+  });
+
+  it("concurrent claims for same device_install_id create one player", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const payload = {
+      display_name: "Test Concurrent Claim",
+      age_band: "teen",
+      device_install_id: installId,
+    };
+    const [a, b] = await Promise.all([
+      app.inject({ method: "POST", url: "/v1/onboarding/claim", payload }),
+      app.inject({ method: "POST", url: "/v1/onboarding/claim", payload }),
+    ]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 201]);
+    const bodyA = a.json() as { player_profile_id: string; household_id: string };
+    const bodyB = b.json() as { player_profile_id: string; household_id: string };
+    expect(bodyA.player_profile_id).toBe(bodyB.player_profile_id);
+    expect(bodyA.household_id).toBe(bodyB.household_id);
+
+    const pool = getPool();
+    const count = await pool.query(
+      `SELECT COUNT(*)::int AS c FROM device_install_claims WHERE device_install_id = $1::uuid`,
+      [installId],
+    );
+    expect(count.rows[0]?.c).toBe(1);
+  });
+
+  it("returns 401 for parent bearer with malformed UUID after parent: prefix", async () => {
+    if (skip) {
+      return;
+    }
+    const claim = await claimUnder13("Test Bad Parent UUID");
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${claim.parent_approval_request_id}/approve`,
+      headers: { authorization: "Bearer parent:00000000-0000-0000-0000-000000000000" },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("stub parent approve returns 501 when NODE_ENV is not development or test", async () => {
+    if (skip) {
+      return;
+    }
+    const claim = await claimUnder13("Test Parent Stub Gate");
+    const parentId = randomUUID();
+    const pool = getPool();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name)
+       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
+      [parentId, claim.household_id],
+    );
+
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = "staging";
+    try {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/parent/approvals/${claim.parent_approval_request_id}/approve`,
+        headers: { authorization: `Bearer parent:${parentId}` },
+      });
+      expect(res.statusCode).toBe(501);
+      expect((res.json() as { code: string }).code).toBe("not_implemented");
+    } finally {
+      if (prev === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prev;
+      }
+    }
   });
 
   it("POST /v1/onboarding/claim rejects non-object body with 400", async () => {
