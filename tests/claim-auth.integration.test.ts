@@ -492,7 +492,7 @@ describe("claim + device token auth (integration)", () => {
     expect(replayBody.parent_approval_request_id).toBeNull();
   });
 
-  it("concurrent first claims with shared claim_secret yield one player (201 or 200, never 503)", async () => {
+  it("concurrent first claims with shared claim_secret yield exactly one 201 (others 200 or 409, never 503)", async () => {
     if (skip) {
       return;
     }
@@ -504,17 +504,24 @@ describe("claim + device token auth (integration)", () => {
       device_install_id: installId,
       claim_secret: secret,
     };
-    const [a, b] = await Promise.all([
+    const [a, b, c] = await Promise.all([
+      app.inject({ method: "POST", url: "/v1/onboarding/claim", payload }),
       app.inject({ method: "POST", url: "/v1/onboarding/claim", payload }),
       app.inject({ method: "POST", url: "/v1/onboarding/claim", payload }),
     ]);
-    expect([a.statusCode, b.statusCode].every((c) => c === 200 || c === 201)).toBe(true);
-    expect(a.statusCode).not.toBe(503);
-    expect(b.statusCode).not.toBe(503);
-    const bodyA = a.json() as { player_profile_id: string; household_id: string };
-    const bodyB = b.json() as { player_profile_id: string; household_id: string };
-    expect(bodyA.player_profile_id).toBe(bodyB.player_profile_id);
-    expect(bodyA.household_id).toBe(bodyB.household_id);
+    const codes = [a.statusCode, b.statusCode, c.statusCode];
+    expect(codes.filter((code) => code === 201)).toHaveLength(1);
+    expect(codes.every((code) => code === 200 || code === 201 || code === 409)).toBe(true);
+    expect(codes.some((code) => code === 503)).toBe(false);
+
+    const successes = [a, b, c].filter((r) => r.statusCode === 200 || r.statusCode === 201);
+    expect(successes.length).toBeGreaterThanOrEqual(1);
+    const firstBody = successes[0]!.json() as { player_profile_id: string; household_id: string };
+    for (const res of successes) {
+      const body = res.json() as { player_profile_id: string; household_id: string };
+      expect(body.player_profile_id).toBe(firstBody.player_profile_id);
+      expect(body.household_id).toBe(firstBody.household_id);
+    }
 
     const pool = getPool();
     const count = await pool.query(
@@ -522,6 +529,123 @@ describe("claim + device token auth (integration)", () => {
       [installId],
     );
     expect(count.rows[0]?.c).toBe(1);
+  });
+
+  it("Bearer replay backfills claim_secret_hash when first claim omitted claim_secret", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const secret = testClaimSecret();
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Backfill Secret",
+        age_band: "teen",
+        device_install_id: installId,
+      },
+    });
+    expect(first.statusCode).toBe(201);
+    const kid = first.json() as { device_token: string; player_profile_id: string };
+
+    const pool = getPool();
+    const beforeHash = await pool.query<{ claim_secret_hash: string | null }>(
+      `SELECT claim_secret_hash FROM device_install_claims WHERE device_install_id = $1::uuid`,
+      [installId],
+    );
+    expect(beforeHash.rows[0]?.claim_secret_hash).toBeNull();
+
+    const backfill = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: {
+        display_name: "Test Backfill Secret",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(backfill.statusCode).toBe(200);
+
+    const afterHash = await pool.query<{ claim_secret_hash: string | null }>(
+      `SELECT claim_secret_hash FROM device_install_claims WHERE device_install_id = $1::uuid`,
+      [installId],
+    );
+    expect(afterHash.rows[0]?.claim_secret_hash).not.toBeNull();
+
+    const secretReplay = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Backfill Secret",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: secret,
+      },
+    });
+    expect(secretReplay.statusCode).toBe(200);
+    expect((secretReplay.json() as { player_profile_id: string }).player_profile_id).toBe(kid.player_profile_id);
+  });
+
+  it("does not overwrite existing claim_secret_hash on Bearer replay with a new claim_secret", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const originalSecret = testClaimSecret();
+    const replacementSecret = testClaimSecret();
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test No Overwrite",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: originalSecret,
+      },
+    });
+    expect(first.statusCode).toBe(201);
+    const kid = first.json() as { device_token: string };
+
+    const pool = getPool();
+    const stored = await pool.query<{ claim_secret_hash: string | null }>(
+      `SELECT claim_secret_hash FROM device_install_claims WHERE device_install_id = $1::uuid`,
+      [installId],
+    );
+    const originalHash = stored.rows[0]?.claim_secret_hash;
+
+    const replay = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: {
+        display_name: "Test No Overwrite",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: replacementSecret,
+      },
+    });
+    expect(replay.statusCode).toBe(200);
+
+    const after = await pool.query<{ claim_secret_hash: string | null }>(
+      `SELECT claim_secret_hash FROM device_install_claims WHERE device_install_id = $1::uuid`,
+      [installId],
+    );
+    expect(after.rows[0]?.claim_secret_hash).toBe(originalHash);
+
+    const wrongSecret = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test No Overwrite",
+        age_band: "teen",
+        device_install_id: installId,
+        claim_secret: replacementSecret,
+      },
+    });
+    expect(wrongSecret.statusCode).toBe(409);
   });
 
   it("returns 401 for parent bearer with malformed UUID after parent: prefix", async () => {

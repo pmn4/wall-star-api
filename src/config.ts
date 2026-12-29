@@ -24,6 +24,14 @@ export const config = {
   port: Number(process.env.PORT ?? "3000"),
   databaseUrl: process.env.DATABASE_URL ?? "postgres://wallstar:wallstar@localhost:5432/wallstar",
   nodeEnv: process.env.NODE_ENV ?? "development",
+  rateLimit: {
+    /** Anonymous GET bootstrap, game detail, leaderboard (per client IP). */
+    publicReadMax: Number(process.env.PUBLIC_READ_RATE_LIMIT_MAX ?? "120"),
+    publicReadWindow: process.env.PUBLIC_READ_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** POST /v1/onboarding/claim (per client IP). */
+    onboardingClaimMax: Number(process.env.ONBOARDING_CLAIM_RATE_LIMIT_MAX ?? "30"),
+    onboardingClaimWindow: process.env.ONBOARDING_CLAIM_RATE_LIMIT_WINDOW ?? "1 minute",
+  },
   admin: {
     cookieName: "wallstar_admin_session",
     sessionTtlSeconds: Number(process.env.ADMIN_SESSION_TTL_SECONDS ?? "86400"),

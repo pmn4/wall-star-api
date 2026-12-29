@@ -14,6 +14,7 @@ import { mintDeviceToken, parseUuid } from "../auth/deviceToken.js";
 import { getPool } from "../db.js";
 import { ApiErrorCode, errorBody } from "../errors.js";
 import { isInviteUnavailable } from "../inviteEligibility.js";
+import { onboardingClaimRateLimit } from "../middleware/publicRateLimit.js";
 import { accountStateFromApproval } from "../setStatus.js";
 
 type ClaimBody = {
@@ -135,6 +136,29 @@ async function rotateDeviceCredential(
   return token;
 }
 
+/** Store claim_secret hash on first Bearer-proven replay when the initial claim omitted it; never overwrite. */
+async function maybeBackfillClaimSecretHash(
+  client: PoolClient,
+  deviceUuid: string,
+  row: ExistingInstallRow,
+  bearerToken: string | null,
+  claimSecret: string | null,
+): Promise<void> {
+  if (row.claim_secret_hash || !claimSecret || !bearerToken) {
+    return;
+  }
+  const bearerOk = await bearerMatchesActiveInstallCredential(client, deviceUuid, bearerToken);
+  if (!bearerOk) {
+    return;
+  }
+  await client.query(
+    `UPDATE device_install_claims
+     SET claim_secret_hash = $2
+     WHERE device_install_id = $1::uuid AND claim_secret_hash IS NULL`,
+    [deviceUuid, hashClaimSecret(claimSecret)],
+  );
+}
+
 async function sendSuccessfulReplay(
   client: PoolClient,
   reply: FastifyReply,
@@ -161,7 +185,7 @@ async function sendSuccessfulReplay(
 }
 
 export async function registerOnboardingRoutes(app: FastifyInstance): Promise<void> {
-  app.post("/v1/onboarding/claim", async (request, reply) => {
+  app.post("/v1/onboarding/claim", { config: { rateLimit: onboardingClaimRateLimit() } }, async (request, reply) => {
     const raw = request.body;
     if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
       void reply.status(400).send(errorBody(ApiErrorCode.validation, "Request body must be a JSON object"));
@@ -254,6 +278,7 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
                 sendAlreadyClaimed(reply);
                 return;
               }
+              await maybeBackfillClaimSecretHash(client, deviceUuid, row, bearerToken, claimSecret);
               await sendSuccessfulReplay(client, reply, row, deviceUuid);
               return;
             }

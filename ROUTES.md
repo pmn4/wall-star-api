@@ -42,3 +42,16 @@ OpenAPI UI: `GET /docs` when the server is running.
 ## Errors
 
 All errors: `{ "code": "<stable_code>", "message": "..." }` — see `src/errors.ts`.
+
+| `code` | HTTP | When |
+|--------|------|------|
+| `rate_limited` | 429 | Anonymous public reads or onboarding claim exceeded per-IP limits (see below) |
+
+## Rate limits (anonymous / onboarding)
+
+Per client IP via `@fastify/rate-limit` (defaults overridable by env):
+
+| Routes | Default limit | Env |
+|--------|----------------|-----|
+| `GET /v1/bootstrap`, `GET /v1/games/:gameId`, `GET /v1/games/:gameId/leaderboard` | 120 / 1 minute | `PUBLIC_READ_RATE_LIMIT_MAX`, `PUBLIC_READ_RATE_LIMIT_WINDOW` |
+| `POST /v1/onboarding/claim` | 30 / 1 minute | `ONBOARDING_CLAIM_RATE_LIMIT_MAX`, `ONBOARDING_CLAIM_RATE_LIMIT_WINDOW` |

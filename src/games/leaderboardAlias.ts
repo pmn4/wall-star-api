@@ -15,6 +15,39 @@ function pickGeneratedAlias(): string {
   return `${word}${suffix}`;
 }
 
+/** True when the alias matches server allowlist generation (not legacy/free-text). */
+export function isServerGeneratedLeaderboardAlias(alias: string): boolean {
+  return GENERATED_LEADERBOARD_ALIAS_PATTERN.test(alias.trim());
+}
+
+async function clearStoredAlias(db: Db, playerProfileId: string, gameId: string): Promise<void> {
+  await db.query(
+    `DELETE FROM player_game_leaderboard_names
+     WHERE player_profile_id = $1::uuid AND game_id = $2::uuid`,
+    [playerProfileId, gameId],
+  );
+}
+
+/**
+ * Resolve the public leaderboard name: only server-generated aliases are returned.
+ * Legacy or manual free-text rows are replaced on read (pending product decision on writes).
+ */
+export async function resolveLeaderboardDisplayName(
+  db: Db,
+  playerProfileId: string,
+  gameId: string,
+  storedName: string | null | undefined,
+): Promise<string> {
+  const trimmed = storedName?.trim();
+  if (trimmed && isServerGeneratedLeaderboardAlias(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed) {
+    await clearStoredAlias(db, playerProfileId, gameId);
+  }
+  return ensureLeaderboardAlias(db, playerProfileId, gameId);
+}
+
 /** Insert a random allowlisted alias for this player+game; idempotent if one already exists. */
 export async function ensureLeaderboardAlias(
   db: Db,
@@ -30,8 +63,11 @@ export async function ensureLeaderboardAlias(
     [playerProfileId, gameId],
   );
   const row = existing.rows[0];
-  if (row?.display_name) {
+  if (row?.display_name && isServerGeneratedLeaderboardAlias(row.display_name)) {
     return row.display_name;
+  }
+  if (row?.display_name) {
+    await clearStoredAlias(db, playerProfileId, gameId);
   }
 
   for (let attempt = 0; attempt < 24; attempt++) {
@@ -56,8 +92,11 @@ export async function ensureLeaderboardAlias(
         [playerProfileId, gameId],
       );
       const name = afterRace.rows[0]?.display_name;
-      if (name) {
+      if (name && isServerGeneratedLeaderboardAlias(name)) {
         return name;
+      }
+      if (name) {
+        await clearStoredAlias(db, playerProfileId, gameId);
       }
     } catch (err: unknown) {
       const code = (err as { code?: string }).code;

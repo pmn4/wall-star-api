@@ -7,6 +7,7 @@ import { buildApp } from "../src/app.js";
 import { aliasRevealsPlayerId, ensureLeaderboardAlias } from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
+import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME_CLIENT_ID = "game-team-wed";
@@ -77,13 +78,6 @@ async function postSet(
     },
   });
   expect(res.statusCode).toBe(201);
-}
-
-function expectNoPrivateIdentityFields(payload: unknown): void {
-  const text = JSON.stringify(payload);
-  expect(text).not.toMatch(/"display_name"/);
-  expect(text).not.toMatch(/"player_profile_id"/);
-  expect(text).not.toMatch(/"household_id"/);
 }
 
 describe("games + leaderboard (integration)", () => {

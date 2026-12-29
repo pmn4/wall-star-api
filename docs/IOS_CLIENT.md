@@ -21,6 +21,7 @@ All non-2xx JSON bodies:
 | `invite_expired` | 410 | `InviteServiceError.expired` |
 | `validation_error` | 400 | `InviteServiceError.serverError` |
 | `internal_error` | 503 | `InviteServiceError.serverError` |
+| `rate_limited` | 429 | Back off and retry (public reads + onboarding claim) |
 
 Transport failures map to `InviteServiceError.offline`.
 
@@ -85,13 +86,13 @@ Server maps `game_id` string to Postgres `games.client_game_id` or `slug` (seed:
 
 - **HTTP:** `GET /v1/bootstrap` (no `Authorization`)
 - Each `catalog.games[]` item includes `client_game_id`, `participant_count`, `current_leader` (`leaderboard_display_name`, `rep_count` or `null`), and nested `routine.phases`.
-- Leader `leaderboard_display_name` matches the leaderboard route: stored `player_game_leaderboard_names.display_name` when present, otherwise a server-generated alias on read. Never the onboarding claim name. Eligible players without a stored alias row are still counted in `participant_count`.
+- Leader `leaderboard_display_name` matches the leaderboard route: **server-generated allowlist alias only** (pattern `^[A-Z][a-z]+[0-9]{2,4}$`); legacy/free-text stored names are replaced on read. Never the onboarding claim name. Eligible players without a valid alias are still counted in `participant_count`.
 - `participant_count` / `current_leader` use the same eligibility as `GET /v1/games/:gameId/leaderboard`: published sets, household `leaderboard_opt_in`, player `show_on_leaderboard`.
 
 ## Onboarding (MVP, not wired to UI yet)
 
 - **HTTP:** `POST /v1/onboarding/claim`
-- **Body:** `display_name`, `age_band`, optional `device_install_id` (UUID), optional `invite_code`
+- **Body:** `display_name`, `age_band`, optional `device_install_id` (UUID), optional `invite_code`, optional `claim_secret` (≥128-bit CSPRNG, e.g. 32 random bytes as base64url; 32–256 chars)
 
 ## Seed parity
 

@@ -1,10 +1,10 @@
 import type { Pool } from "pg";
 
-import { ensureLeaderboardAlias } from "./leaderboardAlias.js";
+import { resolveLeaderboardDisplayName } from "./leaderboardAlias.js";
 
 /** Shared published-set ranking with household/player opt-in filters. */
 
-const ELIGIBLE_PLAYER_BEST_SQL = `
+export const ELIGIBLE_PLAYER_BEST_SQL = `
   SELECT DISTINCT ON (gs.player_profile_id)
          gs.player_profile_id,
          sr.rep_count AS best_total_reps,
@@ -19,6 +19,24 @@ const ELIGIBLE_PLAYER_BEST_SQL = `
     AND ps.leaderboard_opt_in = true
     AND COALESCE(pgp.show_on_leaderboard, false) = true
   ORDER BY gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC
+`;
+
+/** Same eligibility filters, but all games in one scan (bootstrap batching). */
+export const ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL = `
+  SELECT DISTINCT ON (gs.game_id, gs.player_profile_id)
+         gs.game_id,
+         gs.player_profile_id,
+         sr.rep_count AS best_total_reps,
+         sr.uploaded_at AS achieved_at
+  FROM set_records sr
+  JOIN game_sessions gs ON gs.id = sr.game_session_id
+  JOIN player_profiles pp ON pp.id = gs.player_profile_id
+  JOIN parent_settings ps ON ps.household_id = pp.household_id
+  LEFT JOIN player_game_privacy pgp ON pgp.player_profile_id = pp.id
+  WHERE sr.published_to_leaderboard = true
+    AND ps.leaderboard_opt_in = true
+    AND COALESCE(pgp.show_on_leaderboard, false) = true
+  ORDER BY gs.game_id, gs.player_profile_id, sr.rep_count DESC, sr.uploaded_at ASC, sr.id ASC
 `;
 
 export type RankedLeaderboardRow = {
@@ -78,9 +96,12 @@ export async function rankPublishedLeaderboard(
 
   const entries: RankedLeaderboardRow[] = [];
   for (const row of rows.rows) {
-    const leaderboard_display_name =
-      row.stored_display_name?.trim() ||
-      (await ensureLeaderboardAlias(pool, row.player_profile_id, gameId));
+    const leaderboard_display_name = await resolveLeaderboardDisplayName(
+      pool,
+      row.player_profile_id,
+      gameId,
+      row.stored_display_name,
+    );
     entries.push({
       player_profile_id: row.player_profile_id,
       rank: row.rank,

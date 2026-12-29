@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import type { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../src/app.js";
-import { loadLobbyStatsForGame } from "../src/bootstrap/gameLobbyStats.js";
+import { clearLobbyStatsCache, loadLobbyStatsByGameId, loadLobbyStatsForGame } from "../src/bootstrap/gameLobbyStats.js";
 import { aliasRevealsPlayerId } from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import * as leaderboardQuery from "../src/games/leaderboardQuery.js";
@@ -44,19 +44,6 @@ async function createPublishedTestGame(pool: Pool): Promise<{ id: string; client
   return { id, clientRef };
 }
 
-async function resolveBeatTheClockGameId(): Promise<string> {
-  const pool = getPool();
-  const gameRow = await pool.query<{ id: string }>(
-    `SELECT id::text FROM games WHERE client_game_id = $1 LIMIT 1`,
-    [CLIENT_GAME_ID],
-  );
-  const gameId = gameRow.rows[0]?.id;
-  if (!gameId) {
-    throw new Error("seed game missing");
-  }
-  return gameId;
-}
-
 async function enableLeaderboardVisibility(
   householdId: string,
   playerProfileId: string,
@@ -88,9 +75,14 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
   let pool: Pool;
 
   beforeAll(async () => {
+    process.env.BOOTSTRAP_LOBBY_CACHE_MS = "0";
     app = await buildApp();
     skip = !(await requireIntegrationDatabase());
     pool = getPool();
+  });
+
+  beforeEach(() => {
+    clearLobbyStatsCache();
   });
 
   afterAll(async () => {
@@ -182,7 +174,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       household_id: string;
       parent_approval_request_id: string;
     };
-    await enableLeaderboardVisibility(kid.household_id, kid.player_profile_id, gameId, `Stored_${fixtureTag()}`);
+    await enableLeaderboardVisibility(kid.household_id, kid.player_profile_id, gameId, SECRET_KID_NAME);
 
     const setRes = await app.inject({
       method: "POST",
@@ -226,7 +218,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       return;
     }
     const tag = fixtureTag();
-    const gameId = await resolveBeatTheClockGameId();
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
     const claim = await app.inject({
       method: "POST",
       url: "/v1/onboarding/claim",
@@ -250,7 +242,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       `Coyote_${tag}`,
     );
 
-    const beforeHeld = await gameByClientId(CLIENT_GAME_ID);
+    const beforeHeld = await gameByClientId(clientRef);
 
     const setRes = await app.inject({
       method: "POST",
@@ -259,14 +251,14 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       payload: {
         client_set_id: randomUUID(),
         client_player_id: claimed.player_profile_id,
-        game_id: CLIENT_GAME_ID,
+        game_id: clientRef,
         total_reps: uniqueReps(`${tag}-held`),
       },
     });
     expect(setRes.statusCode).toBe(201);
     expect((setRes.json() as { status: string }).status).toBe("held_for_parent");
 
-    const afterHeld = await gameByClientId(CLIENT_GAME_ID);
+    const afterHeld = await gameByClientId(clientRef);
     expect(afterHeld?.participant_count).toBe(beforeHeld?.participant_count);
     expect(afterHeld?.current_leader?.leaderboard_display_name ?? null).toBe(
       beforeHeld?.current_leader?.leaderboard_display_name ?? null,
@@ -279,7 +271,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     }
     const tag = fixtureTag();
     const { id: gameId, clientRef } = await createPublishedTestGame(pool);
-    const alias = `WolfPack_${tag}`;
+    const freeTextAlias = `WolfPack_${tag}`;
     const leaderboardReps = uniqueReps(`${tag}-approve`);
     const claim = await app.inject({
       method: "POST",
@@ -302,7 +294,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       claimed.household_id,
       claimed.player_profile_id,
       gameId,
-      alias,
+      freeTextAlias,
     );
 
     const beforeApprove = await gameByClientId(clientRef);
@@ -335,7 +327,10 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
 
     const game = await gameByClientId(clientRef);
     expect(game?.participant_count).toBe((beforeApprove?.participant_count ?? 0) + 1);
-    expect(game?.current_leader?.leaderboard_display_name).toBe(alias);
+    const servedAlias = game?.current_leader?.leaderboard_display_name;
+    expect(servedAlias).toBeDefined();
+    expect(servedAlias).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
+    expect(servedAlias).not.toBe(freeTextAlias);
     expect(game?.current_leader?.rep_count).toBe(leaderboardReps);
   });
 
@@ -345,7 +340,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     }
     const tag = fixtureTag();
     const { id: gameId, clientRef } = await createPublishedTestGame(pool);
-    const alias = `OptIn_${tag}`;
+    const freeTextAlias = `OptIn_${tag}`;
     const reps = uniqueReps(`${tag}-optout`);
     const claim = await app.inject({
       method: "POST",
@@ -365,7 +360,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       claimed.household_id,
       claimed.player_profile_id,
       gameId,
-      alias,
+      freeTextAlias,
     );
 
     const setRes = await app.inject({
@@ -385,9 +380,10 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     const beforeBoard = await leaderboardSnapshot(clientRef);
     expect(beforeBootstrap?.participant_count).toBe(1);
     expect(beforeBoard.total).toBe(1);
-    expect(beforeBootstrap?.current_leader?.leaderboard_display_name).toBe(alias);
+    expect(beforeBootstrap?.current_leader?.leaderboard_display_name).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
+    expect(beforeBootstrap?.current_leader?.leaderboard_display_name).not.toBe(freeTextAlias);
     expect(beforeBootstrap?.current_leader?.rep_count).toBe(reps);
-    expect(beforeBoard.top?.leaderboard_display_name).toBe(alias);
+    expect(beforeBoard.top?.leaderboard_display_name).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
     expect(beforeBoard.top?.best_total_reps).toBe(reps);
 
     await pool.query(
@@ -484,5 +480,82 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
 
     countSpy.mockRestore();
     rankSpy.mockRestore();
+  });
+
+  it("never serves manually inserted free-text alias on bootstrap or leaderboard", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const reps = uniqueReps(`${fixtureTag()}-freetext`);
+    const claim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: SECRET_KID_NAME, age_band: "teen" },
+    });
+    expect(claim.statusCode).toBe(201);
+    const teen = claim.json() as {
+      player_profile_id: string;
+      device_token: string;
+      household_id: string;
+    };
+    await enableLeaderboardVisibility(teen.household_id, teen.player_profile_id, gameId, SECRET_KID_NAME);
+
+    const setRes = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${teen.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: teen.player_profile_id,
+        game_id: clientRef,
+        total_reps: reps,
+      },
+    });
+    expect(setRes.statusCode).toBe(201);
+
+    const bootstrapJson = await fullBootstrap();
+    const bootstrapText = JSON.stringify(bootstrapJson);
+    expect(bootstrapText).not.toContain(SECRET_KID_NAME);
+    const game = (bootstrapJson as { catalog: { games: BootstrapGame[] } }).catalog.games.find(
+      (g) => g.client_game_id === clientRef,
+    );
+    expect(game?.current_leader?.leaderboard_display_name).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
+
+    const board = await leaderboardSnapshot(clientRef);
+    expect(JSON.stringify(board)).not.toContain(SECRET_KID_NAME);
+    expect(board.top?.leaderboard_display_name).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
+  });
+
+  it("loadLobbyStatsByGameId query count does not scale linearly with published game count", async () => {
+    if (skip) {
+      return;
+    }
+    const extraIds: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const row = await pool.query<{ id: string }>(
+        `INSERT INTO games (slug, title, published, client_game_id)
+         VALUES ($1, $2, true, $1) RETURNING id::text`,
+        [`lobby-batch-${fixtureTag()}-${i}`, `Batch ${i}`],
+      );
+      extraIds.push(row.rows[0]!.id);
+    }
+
+    let queryCalls = 0;
+    const origQuery = pool.query.bind(pool);
+    const spy = vi.spyOn(pool, "query").mockImplementation((...args: Parameters<typeof pool.query>) => {
+      queryCalls += 1;
+      return origQuery(...args);
+    });
+
+    await loadLobbyStatsByGameId(pool);
+
+    spy.mockRestore();
+    for (const id of extraIds) {
+      await pool.query(`DELETE FROM games WHERE id = $1::uuid`, [id]);
+    }
+
+    // Two batched eligibility queries plus O(leaders) alias resolution — not ~3× game count.
+    expect(queryCalls).toBeLessThanOrEqual(12);
   });
 });

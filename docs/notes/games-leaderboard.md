@@ -49,6 +49,8 @@ Entries expose only `rank`, `leaderboard_display_name`, and `best_total_reps`.
 
 Aliases live in `player_game_leaderboard_names` per `(player_profile_id, game_id)`. The server **generates** missing aliases on first set upload or leaderboard read using an internal allowlisted word + numeric suffix (pattern `^[A-Z][a-z]+[0-9]{2,4}$`). Never derived from `player_profile_id` or claim `display_name`.
 
+**Serving:** `GET /v1/bootstrap` and `GET /v1/games/:gameId/leaderboard` return **only** aliases matching that generated pattern. Legacy rows or manual free-text (e.g. `"Secret Kid Name"`) are **replaced on read** with a fresh server-generated alias. Free-text child-chosen names remain **out of scope** until a product decision ships.
+
 **Future write routes:** aliases must remain server-generated, allowlist-validated, or parent-approved — not arbitrary free text from children.
 
 ## Shared ranking module
