@@ -8,6 +8,7 @@ import { registerBootstrapRoutes } from "./routes/bootstrap.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { registerInviteRoutes } from "./routes/invites.js";
 import { registerOnboardingRoutes } from "./routes/onboarding.js";
+import { registerParentRoutes } from "./routes/parent.js";
 import { registerSetRoutes } from "./routes/sets.js";
 import { registerAdminRoutes } from "./routes/admin.js";
 import { registerV1Routes } from "./routes/v1.js";
@@ -44,6 +45,7 @@ export async function buildApp() {
   await registerInviteRoutes(app);
   await registerSetRoutes(app);
   await registerOnboardingRoutes(app);
+  await registerParentRoutes(app);
   await registerV1Routes(app);
   await registerAdminRoutes(app);
 

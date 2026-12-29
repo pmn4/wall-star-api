@@ -1,19 +1,26 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 
+import { getPool } from "../../src/db.js";
 import { ApiError, ApiErrorCode } from "../../src/errors.js";
 
 /**
- * Stub: require `Authorization: Bearer parent:<uuid>` until Sign in with Apple lands.
+ * Require `Authorization: Bearer parent:<uuid>` (parent_accounts.id until Sign in with Apple lands).
  */
-export function requireParentPrincipal(
+export async function requireParentPrincipal(
   request: FastifyRequest,
   _reply: FastifyReply,
-): { parentAccountId: string; householdId: string } {
+): Promise<{ parentAccountId: string; householdId: string }> {
   const auth = request.headers.authorization;
   const match = auth?.match(/^Bearer parent:([0-9a-f-]{36})$/i);
-  if (!match) {
+  if (!match?.[1]) {
     throw new ApiError(ApiErrorCode.unauthorized, "Parent token required", 401);
   }
-  // Stub ties parent id to household id for local dev.
-  return { parentAccountId: match[1], householdId: match[1] };
+  const parentAccountId = match[1];
+  const pool = getPool();
+  const result = await pool.query<{ household_id: string }>(
+    `SELECT household_id::text FROM parent_accounts WHERE id = $1::uuid LIMIT 1`,
+    [parentAccountId],
+  );
+  const householdId = result.rows[0]?.household_id ?? parentAccountId;
+  return { parentAccountId, householdId };
 }

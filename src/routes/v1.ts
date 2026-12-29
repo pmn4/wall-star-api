@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
 import { requireParentPrincipal } from "../../internal/privacy/parentRouteGuard.js";
-import { ApiErrorCode, errorBody } from "../errors.js";
+import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 import { registerStub } from "./stub.js";
 
 export async function registerV1Routes(app: FastifyInstance): Promise<void> {
@@ -30,20 +30,35 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
     "GET",
     "/v1/parent/approvals",
     async (request, reply) => {
-      requireParentPrincipal(request, reply);
+      try {
+        await requireParentPrincipal(request, reply);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+          return;
+        }
+        throw err;
+      }
       void reply.status(501).send(
         errorBody(ApiErrorCode.notImplemented, "Stub: list parent approvals"),
       );
     },
   );
-  registerStub(app, "POST", "/v1/parent/approvals/:requestId/approve");
   registerStub(app, "POST", "/v1/parent/approvals/:requestId/deny");
   registerStub(
     app,
     "GET",
     "/v1/parent/settings",
     async (request, reply) => {
-      requireParentPrincipal(request, reply);
+      try {
+        await requireParentPrincipal(request, reply);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+          return;
+        }
+        throw err;
+      }
       void reply.status(501).send(
         errorBody(ApiErrorCode.notImplemented, "Stub: parent settings"),
       );
