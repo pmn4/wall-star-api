@@ -9,8 +9,7 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
 
   // §4.2 — games, sessions, sets
   registerStub(app, "GET", "/v1/games");
-  registerStub(app, "GET", "/v1/games/:gameId");
-  registerStub(app, "GET", "/v1/games/:gameId/leaderboard");
+  // GET /v1/games/:gameId and leaderboard — registerGameRoutes in app.ts
   registerStub(app, "POST", "/v1/games/:gameId/sessions");
   registerStub(app, "GET", "/v1/sessions/:sessionId");
   registerStub(app, "GET", "/v1/sets/:setId");

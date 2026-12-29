@@ -7,8 +7,8 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/health` | **Implemented** — liveness + DB check |
 | GET | `/v1/bootstrap` | **Implemented** — catalog from Postgres seed |
 | GET | `/v1/games` | Stub (501) |
-| GET | `/v1/games/:gameId` | Stub |
-| GET | `/v1/games/:gameId/leaderboard` | Stub |
+| GET | `/v1/games/:gameId` | **Implemented** — public; published games only |
+| GET | `/v1/games/:gameId/leaderboard` | **Implemented** — public; published sets only; paginated |
 | POST | `/v1/games/:gameId/sessions` | Stub |
 | GET | `/v1/sessions/:sessionId` | Stub |
 | POST | `/v1/sets` | **Implemented** — device token auth; idempotent on `client_set_id` |
