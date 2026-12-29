@@ -5,7 +5,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 | Method | Path | Status |
 |--------|------|--------|
 | GET | `/health` | **Implemented** — liveness + DB check |
-| GET | `/v1/bootstrap` | **Implemented** — catalog from Postgres seed |
+| GET | `/v1/bootstrap` | **Implemented** — full catalog (no auth): games include `client_game_id`, `participant_count`, `current_leader` (`leaderboard_display_name`, `rep_count`), embedded `routine`; lobby stats match `GET /v1/games/:gameId/leaderboard` eligibility |
 | GET | `/v1/games` | Stub (501) |
 | GET | `/v1/games/:gameId` | **Implemented** — public; published games only |
 | GET | `/v1/games/:gameId/leaderboard` | **Implemented** — public; published sets only; paginated |
