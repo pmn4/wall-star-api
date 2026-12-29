@@ -51,7 +51,7 @@ Aliases live in `player_game_leaderboard_names` per `(player_profile_id, game_id
 
 **Serving (read paths never write):** Responses use `player_game_leaderboard_names` only when `source = 'generated'` **and** `display_name` passes allowlist validation (word in `LEADERBOARD_ALIAS_WORDS`, suffix 10–9999). Otherwise the API serves a **stable ephemeral** allowlist-shaped alias derived in memory (`deriveEphemeralLeaderboardAlias`) — legacy/free-text rows (default `source = 'legacy'`) are left **byte-for-byte unchanged**. `POST /v1/sets` may insert a new `generated` row when none exists; it does **not** overwrite legacy rows.
 
-**Migration:** `1735066500000_player-game-leaderboard-name-source.cjs` adds `source` (`generated` | `legacy`, default `legacy`).
+**Migration:** `1735066600000_player-game-leaderboard-name-source.cjs` adds `source` (`generated` | `legacy`, default `legacy`).
 
 **Future write routes:** aliases must remain server-generated, allowlist-validated, or parent-approved — not arbitrary free text from children.
 
