@@ -13,4 +13,11 @@ describe("responsePayloadContainsSecrets", () => {
   it("flags serialized wst_ bearer patterns", () => {
     expect(responsePayloadContainsSecrets("prefix wst_abcdefghijklmnopqrstuvwxyz suffix")).toBe(true);
   });
+
+  it("flags nested claim_secret, non-prefixed device_token, invite_code, and top-level code", () => {
+    expect(responsePayloadContainsSecrets({ envelope: { claim_secret: "x" } })).toBe(true);
+    expect(responsePayloadContainsSecrets({ meta: { device_token: "raw_install_token_value" } })).toBe(true);
+    expect(responsePayloadContainsSecrets({ invite_code: "WOLVES99" })).toBe(true);
+    expect(responsePayloadContainsSecrets({ code: "JOIN42" })).toBe(true);
+  });
 });

@@ -211,6 +211,113 @@ describe("header idempotency cache (integration)", () => {
       expect(replay.headers["idempotency-replayed"]).toBeUndefined();
     });
 
+    it("replays when JSON keys are reordered but content matches", async () => {
+      if (skip) {
+        return;
+      }
+      const player = await claimTeen(app, "Test Feed Key Order");
+      const eventId = await seedFeedEvent(player.player_profile_id);
+      const key = idemKey();
+
+      const first = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: { reaction_key: "order", note: "a" },
+      });
+      expect(first.statusCode).toBe(201);
+      const createdId = (first.json() as { id: string }).id;
+
+      const reordered = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: { note: "a", reaction_key: "order" },
+      });
+      expect(reordered.statusCode).toBe(201);
+      expect(reordered.headers["idempotency-replayed"]).toBe("true");
+      expect((reordered.json() as { id: string }).id).toBe(createdId);
+    });
+
+    it("runs the handler once under 8 concurrent first requests", async () => {
+      if (skip) {
+        return;
+      }
+      const player = await claimTeen(app, "Test Feed Concurrent");
+      const eventId = await seedFeedEvent(player.player_profile_id);
+      const key = idemKey();
+      const body = { reaction_key: "burst" };
+
+      const responses = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          app.inject({
+            method: "POST",
+            url: `/v1/feed/${eventId}/reactions`,
+            headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+            payload: body,
+          }),
+        ),
+      );
+
+      for (const res of responses) {
+        expect(res.statusCode).toBe(201);
+      }
+      const ids = responses.map((r) => (r.json() as { id: string }).id);
+      expect(new Set(ids).size).toBe(1);
+
+      const pool = getPool();
+      const reactions = await pool.query(
+        `SELECT id::text FROM feed_reactions
+         WHERE feed_event_id = $1::uuid AND reactor_player_profile_id = $2::uuid`,
+        [eventId, player.player_profile_id],
+      );
+      expect(reactions.rowCount).toBe(1);
+
+      const replayCount = responses.filter((r) => r.headers["idempotency-replayed"] === "true").length;
+      expect(replayCount).toBe(7);
+    });
+
+    it("re-runs the handler after the cache row expires", async () => {
+      if (skip) {
+        return;
+      }
+      const pool = getPool();
+      const player = await claimTeen(app, "Test Feed Expired");
+      const eventId = await seedFeedEvent(player.player_profile_id);
+      const key = idemKey();
+      const body = { reaction_key: "ttl" };
+
+      const first = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: body,
+      });
+      expect(first.statusCode).toBe(201);
+
+      await pool.query(
+        `UPDATE idempotency_keys
+         SET expires_at = now() - interval '1 minute'
+         WHERE idempotency_key = $1`,
+        [key],
+      );
+
+      const second = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: body,
+      });
+      expect(second.statusCode).toBe(201);
+      expect(second.headers["idempotency-replayed"]).toBeUndefined();
+
+      const row = await pool.query<{ expires_at: Date }>(
+        `SELECT expires_at FROM idempotency_keys WHERE idempotency_key = $1`,
+        [key],
+      );
+      expect(row.rows[0]?.expires_at.getTime()).toBeGreaterThan(Date.now() - 60_000);
+    });
+
     it("returns 422 when the same key is reused with a different body", async () => {
       if (skip) {
         return;

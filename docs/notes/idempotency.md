@@ -5,7 +5,8 @@
 - **Opt-in only.** A mutating route uses header idempotency only when it sets `config.headerIdempotency` at registration time.
 - **Authentication before replay.** For allowlisted routes, the middleware resolves the caller’s principal id (device credential or parent account) before any cache lookup. Missing or invalid credentials get the normal `401`/`403` response — never a cached body.
 - **Cache key.** `(principal_id, HTTP method + route pattern, Idempotency-Key)`.
-- **Request body binding.** A SHA-256 hash of the JSON body is stored with each entry. Reusing the same key with a different body returns **422** `idempotency_conflict`.
+- **Request body binding.** A SHA-256 hash of the canonical JSON body (sorted object keys, recursive) is stored with each entry. Reusing the same key with a different body returns **422** `idempotency_conflict`. Reordered JSON keys with the same values replay normally.
+- **Concurrent first use.** The server reserves a cache row before running the handler. Parallel retries with the same key wait for the first call to finish and then replay the stored response. If a peer request is still in flight after the wait window, the server returns **409** `idempotency_in_progress` (retry with backoff).
 - **No secrets in cache.** Allowlisted routes must declare `responseIsSecretFree: true`. The server refuses to store or replay payloads that contain device tokens (`wst_…`), `claim_secret`, invite codes, or similar fields.
 - **TTL.** Entries expire after 24 hours; expired rows are deleted on demand and via `expires_at`.
 

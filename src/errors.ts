@@ -7,6 +7,7 @@ export const ApiErrorCode = {
   conflict: "conflict",
   idempotencyReplay: "idempotency_replay",
   idempotencyConflict: "idempotency_conflict",
+  idempotencyInProgress: "idempotency_in_progress",
   rateLimited: "rate_limited",
   internal: "internal_error",
   notImplemented: "not_implemented",
