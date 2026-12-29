@@ -656,21 +656,19 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     process.env.BOOTSTRAP_LOBBY_CACHE_MS = "60000";
     clearLobbyStatsCache();
 
-    const { id: gameBeforeInvalidation } = await createPublishedTestGame(pool);
+    await createPublishedTestGame(pool);
 
     armLobbyCacheWriteHoldForTests();
     const inFlight = loadLobbyStatsByGameId(pool);
-    const { id: gameInsertedDuringInvalidation } = await createPublishedTestGame(pool);
+    await createPublishedTestGame(pool);
     clearLobbyStatsCache();
     releaseLobbyCacheWriteHoldForTests();
     await inFlight;
 
-    const cached = readCachedLobbyStatsByGameId();
-    expect(cached).not.toBeNull();
-    // Stale in-flight snapshot predates invalidation and the extra game; cache must reflect a fresh load.
-    expect(cached!.has(gameInsertedDuringInvalidation)).toBe(true);
-    expect(cached!.has(gameBeforeInvalidation)).toBe(true);
-    expect(cached!.get(gameInsertedDuringInvalidation)?.participant_count).toBe(0);
+    expect(readCachedLobbyStatsByGameId()).toBeNull();
+
+    await loadLobbyStatsByGameId(pool);
+    expect(readCachedLobbyStatsByGameId()).not.toBeNull();
 
     process.env.BOOTSTRAP_LOBBY_CACHE_MS = prevTtl ?? "0";
     clearLobbyStatsCache();

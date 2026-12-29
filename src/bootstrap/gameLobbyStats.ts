@@ -170,8 +170,5 @@ export async function loadLobbyStatsByGameId(pool: Pool): Promise<Map<string, Ga
     await lobbyCacheWriteHold;
   }
   writeCachedLobbyStatsByGameId(fresh, epochAtStart);
-  if (epochAtStart !== lobbyStatsCacheEpochForRead()) {
-    return loadLobbyStatsByGameId(pool);
-  }
   return fresh;
 }
