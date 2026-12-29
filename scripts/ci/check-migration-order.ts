@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+/**
+ * CI helper: ensure new migration files sort after every migration on the merge base.
+ */
+import { execFileSync } from "node:child_process";
+
+import {
+  analyzeMigrationOrder,
+  formatMigrationOrderIssues,
+  migrationBasename,
+} from "./migrationOrder.js";
+
+function parseArgs(argv: string[]): { base: string; noFail: boolean } {
+  let base = "origin/main";
+  let noFail = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--base" && argv[i + 1]) {
+      base = argv[++i];
+    } else if (arg === "--no-fail") {
+      noFail = true;
+    } else if (arg === "--help" || arg === "-h") {
+      console.log(`Usage: check-migration-order [--base REF] [--no-fail]
+
+  --base REF   Git ref for merge base (default: origin/main)
+  --no-fail    Print issues but exit 0 (e.g. informational compare on main push)
+`);
+      process.exit(0);
+    }
+  }
+  return { base, noFail };
+}
+
+function gitLines(args: string[]): string[] {
+  const out = execFileSync("git", args, { encoding: "utf8" }).trim();
+  if (!out) {
+    return [];
+  }
+  return out.split("\n").filter(Boolean);
+}
+
+function listMigrationFiles(ref: string): string[] {
+  try {
+    return gitLines(["ls-tree", "--name-only", ref, "migrations/"]).map((p) =>
+      migrationBasename(p),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function main(): void {
+  const { base, noFail } = parseArgs(process.argv.slice(2));
+
+  execFileSync("git", ["rev-parse", "--verify", base], { stdio: "pipe" });
+
+  const baseFiles = listMigrationFiles(base);
+  const headFiles = listMigrationFiles("HEAD");
+  const baseSet = new Set(baseFiles);
+  const added = headFiles.filter((f) => !baseSet.has(f));
+
+  const issues = analyzeMigrationOrder(baseFiles, added, headFiles);
+
+  if (added.length > 0) {
+    console.log(`Migration order check (base ${base}): ${added.length} new file(s)`);
+    for (const f of added) {
+      console.log(`  + ${f}`);
+    }
+  } else {
+    console.log(`Migration order check (base ${base}): no new migration files`);
+  }
+
+  if (issues.length === 0) {
+    console.log("OK: migration timestamps are ordered and unique.");
+    process.exit(0);
+  }
+
+  console.error(formatMigrationOrderIssues(issues));
+  process.exit(noFail ? 0 : 1);
+}
+
+main();

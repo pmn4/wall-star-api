@@ -28,12 +28,23 @@ jobs:
       DATABASE_URL_MIGRATE: postgres://wallstar:wallstar@localhost:5432/wallstar
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - name: Fetch PR base for migration checks
+        if: github.event_name == 'pull_request'
+        run: git fetch origin "${{ github.base_ref }}"
+      - name: Check migration timestamp order
+        if: github.event_name == 'pull_request'
+        run: npm run ci:check-migration-order -- --base "origin/${{ github.base_ref }}"
+      - name: Prove migration upgrade path
+        if: github.event_name == 'pull_request'
+        run: bash scripts/ci/prove-migration-upgrade.sh "origin/${{ github.base_ref }}"
       # Schema must exist before integration tests hit Postgres in CI.
       - run: npm run migrate
       - run: npm test

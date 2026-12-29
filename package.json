@@ -14,6 +14,7 @@
     "icons:generate": "python3 scripts/generate_admin_icons.py",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
+    "ci:check-migration-order": "tsx scripts/ci/check-migration-order.ts",
     "migrate": "node-pg-migrate up",
     "migrate:down": "node-pg-migrate down",
     "migrate:create": "node-pg-migrate create",
