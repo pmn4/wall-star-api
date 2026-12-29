@@ -29,11 +29,38 @@ export function communityMutationRateLimit(): { max: number; timeWindow: string 
   };
 }
 
-function rateLimitsEnabledForRequest(): boolean {
+export function rateLimitsEnabledForRequest(): boolean {
   if (config.nodeEnv !== "test") {
     return true;
   }
   return process.env.ENABLE_RATE_LIMITS_IN_TEST === "1";
+}
+
+export function inviteCreateRateLimitByIp(): { max: number; timeWindow: string } {
+  return {
+    max: Number(process.env.INVITE_CREATE_RATE_LIMIT_MAX ?? String(config.rateLimit.inviteCreateMax)),
+    timeWindow: process.env.INVITE_CREATE_RATE_LIMIT_WINDOW ?? config.rateLimit.inviteCreateWindow,
+  };
+}
+
+export function invitePublicReadRateLimit(): { max: number; timeWindow: string } {
+  return {
+    max: Number(
+      process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX ?? String(config.rateLimit.invitePublicReadMax),
+    ),
+    timeWindow:
+      process.env.INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW ?? config.rateLimit.invitePublicReadWindow,
+  };
+}
+
+export function inviteCreateRateLimitByDevice(): { max: number; timeWindow: string } {
+  return {
+    max: Number(
+      process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX ?? String(config.rateLimit.inviteCreateDeviceMax),
+    ),
+    timeWindow:
+      process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_WINDOW ?? config.rateLimit.inviteCreateDeviceWindow,
+  };
 }
 
 export async function registerPublicRateLimitPlugin(app: FastifyInstance): Promise<void> {

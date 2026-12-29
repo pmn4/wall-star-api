@@ -15,7 +15,8 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/sets/:setId` | Stub |
 | GET | `/v1/routines` | Stub |
 | GET | `/v1/routines/:routineId` | Stub |
-| POST | `/v1/invites` | Stub |
+| GET | `/v1/invites` | **Implemented** — device token; household invites |
+| POST | `/v1/invites` | **Implemented** — device token; server-generated code |
 | GET | `/v1/invites/resolve/:code` | **Implemented** — public invite lookup |
 | POST | `/v1/invites/:id/retry` | **Implemented** — refresh failed invite |
 | POST | `/v1/onboarding/claim` | **Implemented** — household + player + device token |
@@ -38,7 +39,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 ## Headers
 
 - `Idempotency-Key` — recorded on mutating routes (stub persistence in `idempotency_keys`).
-- `Authorization` — `POST /v1/sets`, squad join/leave, and `GET /v1/players/:playerId/badges` expect `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
+- `Authorization` — `POST /v1/sets`, squad join/leave, `GET|POST /v1/invites`, and `GET /v1/players/:playerId/badges` expect `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
 
 ## Errors
 
@@ -57,3 +58,5 @@ Per client IP via `@fastify/rate-limit` (defaults overridable by env):
 | `GET /v1/bootstrap`, `GET /v1/games/:gameId`, `GET /v1/games/:gameId/leaderboard`, `GET /v1/communities`, `GET /v1/communities/:communityId` | 120 / 1 minute | `PUBLIC_READ_RATE_LIMIT_MAX`, `PUBLIC_READ_RATE_LIMIT_WINDOW` |
 | `POST /v1/onboarding/claim` | 30 / 1 minute | `ONBOARDING_CLAIM_RATE_LIMIT_MAX`, `ONBOARDING_CLAIM_RATE_LIMIT_WINDOW` |
 | `POST /v1/communities/:communityId/join`, `POST /v1/communities/:communityId/leave` | 60 / 1 minute | `COMMUNITY_MUTATION_RATE_LIMIT_MAX`, `COMMUNITY_MUTATION_RATE_LIMIT_WINDOW` |
+| `POST /v1/invites` | 20 / 1 minute (IP) and 10 / 1 minute (device token) | `INVITE_CREATE_RATE_LIMIT_*`, `INVITE_CREATE_DEVICE_RATE_LIMIT_*` |
+| `GET /v1/invites/resolve/:code`, `POST /v1/invites/:id/retry` | 120 / 1 minute (IP) | `INVITE_PUBLIC_READ_RATE_LIMIT_MAX`, `INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW` |

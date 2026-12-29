@@ -34,6 +34,15 @@ export const config = {
     /** POST /v1/communities/:id/join and /leave (per client IP). */
     communityMutationMax: Number(process.env.COMMUNITY_MUTATION_RATE_LIMIT_MAX ?? "60"),
     communityMutationWindow: process.env.COMMUNITY_MUTATION_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** POST /v1/invites (per client IP). */
+    inviteCreateMax: Number(process.env.INVITE_CREATE_RATE_LIMIT_MAX ?? "20"),
+    inviteCreateWindow: process.env.INVITE_CREATE_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** POST /v1/invites (per device token hash). */
+    inviteCreateDeviceMax: Number(process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_MAX ?? "10"),
+    inviteCreateDeviceWindow: process.env.INVITE_CREATE_DEVICE_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** GET resolve / POST retry on invites (per client IP). */
+    invitePublicReadMax: Number(process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX ?? "120"),
+    invitePublicReadWindow: process.env.INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW ?? "1 minute",
   },
   admin: {
     cookieName: "wallstar_admin_session",

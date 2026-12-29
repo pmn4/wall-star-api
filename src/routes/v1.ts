@@ -18,8 +18,7 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
   registerStub(app, "GET", "/v1/routines");
   registerStub(app, "GET", "/v1/routines/:routineId");
 
-  // §4.4 — invites & onboarding
-  registerStub(app, "POST", "/v1/invites");
+  // §4.4 — invites list/create in registerInviteRoutes; onboarding below
 
   // §4.5 — households & parent zone
   registerStub(app, "POST", "/v1/households");
