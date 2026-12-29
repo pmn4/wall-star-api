@@ -26,19 +26,23 @@ async function runCleanupScriptExpectFailure(
   args: string[] = [],
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ stdout: string; stderr: string }> {
+  let succeeded = false;
+  let stdout = "";
+  let stderr = "";
   try {
-    const { stdout } = await execFileAsync("npx", ["tsx", SCRIPT, ...args], {
+    const result = await execFileAsync("npx", ["tsx", SCRIPT, ...args], {
       cwd: REPO_ROOT,
       env,
     });
-    throw new Error(`expected failure but succeeded: ${stdout}`);
+    succeeded = true;
+    stdout = result.stdout;
   } catch (err: unknown) {
-    const e = err as { stdout?: string; stderr?: string; message?: string };
-    return {
-      stdout: e.stdout ?? "",
-      stderr: e.stderr ?? "",
-    };
+    const e = err as { stdout?: string; stderr?: string };
+    stdout = e.stdout ?? "";
+    stderr = e.stderr ?? "";
   }
+  expect(succeeded).toBe(false);
+  return { stdout, stderr };
 }
 
 describe("duration null cleanup script (integration)", () => {
@@ -218,8 +222,28 @@ describe("duration null cleanup script (integration)", () => {
        WHERE id = $1::uuid`,
       [flagFalseId],
     );
+  });
+
+  it("second revert after manual NULL does not apply stale backup", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    await runCleanupScript(["--apply"]);
+    await pool.query(`UPDATE set_records SET duration_seconds = 45 WHERE id = $1::uuid`, [flagFalseId]);
+
+    await runCleanupScript(["--revert"]);
+    expect(await durationFor(flagFalseId)).toBe(45);
+    expect(await backupExists(flagFalseId)).toBe(false);
+
+    await pool.query(`UPDATE set_records SET duration_seconds = NULL WHERE id = $1::uuid`, [flagFalseId]);
+    const secondRevert = await runCleanupScript(["--revert"]);
+    expect(secondRevert).toMatch(/rows_restored=0/);
+    expect(await durationFor(flagFalseId)).toBeNull();
+
     await pool.query(
-      `DELETE FROM set_records_duration_cleanup_backup WHERE set_record_id = $1::uuid`,
+      `UPDATE set_records SET duration_seconds = 60, metadata = '{"duration_client_provided": false}'::jsonb
+       WHERE id = $1::uuid`,
       [flagFalseId],
     );
   });

@@ -27,9 +27,11 @@ Script: `scripts/data/2026-12-duration-null-cleanup.ts` (not a migration; never 
    In one transaction: locks matching rows, backs up those ids to `set_records_duration_cleanup_backup`, then sets `duration_seconds = NULL` only on backed-up rows where `duration_seconds = 60` and `metadata.duration_client_provided` is explicitly `false`. Rows with a missing flag are left unchanged.
 4. **Verify** — Re-run the dry-run command; `rows_to_clean` should be `0`. Spot-check application metrics and set upload flows.
 5. **Revert if needed** — `npx tsx scripts/data/2026-12-duration-null-cleanup.ts --revert`  
-   Restores `duration_seconds` from backup **only where the row is still NULL**, then removes the corresponding backup rows (idempotent). Use only if the apply step must be undone.
+   Restores `duration_seconds` from backup **only where the row is still NULL**, then deletes **all** rows from the backup table in the same transaction (idempotent). Use only if the apply step must be undone.
 
 Requires `DATABASE_URL` in the environment. Do not commit or log connection strings.
+
+If apply or revert fails with SQLSTATE `40P01` (deadlock), retry the same command after a short pause; row locks are taken in `id` order to reduce contention.
 
 ## Post-deploy
 

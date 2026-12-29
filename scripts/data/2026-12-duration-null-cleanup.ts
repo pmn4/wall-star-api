@@ -86,6 +86,7 @@ async function applyCleanup(client: pg.PoolClient): Promise<void> {
       `SELECT id::text AS id
        FROM set_records
        WHERE ${CLEAN_WHERE}
+       ORDER BY id
        FOR UPDATE`,
     );
     const ids = locked.rows.map((row) => row.id);
@@ -124,6 +125,14 @@ async function revertCleanup(client: pg.PoolClient): Promise<void> {
   await ensureBackupTable(client);
   await client.query("BEGIN");
   try {
+    await client.query(
+      `SELECT sr.id
+       FROM set_records AS sr
+       INNER JOIN ${BACKUP_TABLE} AS b ON sr.id = b.set_record_id
+       WHERE sr.duration_seconds IS NULL
+       ORDER BY sr.id
+       FOR UPDATE OF sr`,
+    );
     const restored = await client.query<{ id: string }>(
       `UPDATE set_records AS sr
        SET duration_seconds = b.old_duration_seconds
@@ -133,18 +142,7 @@ async function revertCleanup(client: pg.PoolClient): Promise<void> {
        RETURNING sr.id::text AS id`,
     );
     const restoredIds = restored.rows.map((row) => row.id);
-    if (restoredIds.length > 0) {
-      await client.query(
-        `DELETE FROM ${BACKUP_TABLE} WHERE set_record_id = ANY($1::uuid[])`,
-        [restoredIds],
-      );
-    }
-    await client.query(
-      `DELETE FROM ${BACKUP_TABLE} AS b
-       WHERE NOT EXISTS (
-         SELECT 1 FROM set_records sr WHERE sr.id = b.set_record_id
-       )`,
-    );
+    await client.query(`DELETE FROM ${BACKUP_TABLE}`);
     await client.query("COMMIT");
     process.stdout.write(`rows_restored=${String(restoredIds.length)}\n`);
   } catch (err) {
