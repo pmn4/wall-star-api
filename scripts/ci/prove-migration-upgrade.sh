@@ -11,6 +11,13 @@ if ! git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
   exit 1
 fi
 
+restore_migrations() {
+  if git rev-parse --verify HEAD >/dev/null 2>&1; then
+    git checkout HEAD -- migrations
+    git clean -fd -- migrations/
+  fi
+}
+
 database_url_host() {
   local url="$1"
   local without_scheme="${url#*://}"
@@ -43,7 +50,7 @@ assert_disposable_database() {
 assert_disposable_database
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'restore_migrations; rm -rf "$TMP"' EXIT
 
 cp -a migrations "$TMP/head-migrations"
 mkdir -p "$TMP/base-migrations"
