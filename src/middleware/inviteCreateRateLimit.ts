@@ -10,6 +10,14 @@ type Bucket = { count: number; resetAt: number };
 
 const deviceBuckets = new Map<string, Bucket>();
 
+function evictExpiredDeviceBuckets(now: number): void {
+  for (const [key, bucket] of deviceBuckets) {
+    if (now >= bucket.resetAt) {
+      deviceBuckets.delete(key);
+    }
+  }
+}
+
 function windowMsFromSpec(spec: string): number {
   const minute = spec.match(/^(\d+)\s*minute/);
   if (minute) {
@@ -38,6 +46,7 @@ export async function inviteCreateDeviceRateLimitPreHandler(
   const windowMs = windowMsFromSpec(timeWindow);
   const key = deviceKey(request);
   const now = Date.now();
+  evictExpiredDeviceBuckets(now);
   let bucket = deviceBuckets.get(key);
   if (!bucket || now >= bucket.resetAt) {
     bucket = { count: 0, resetAt: now + windowMs };
@@ -59,4 +68,23 @@ export function resetInviteCreateDeviceRateLimitBucketsForTest(): void {
     return;
   }
   deviceBuckets.clear();
+}
+
+/** Test-only: observe in-memory map size for eviction coverage. */
+export function inviteCreateDeviceRateLimitBucketCountForTest(): number {
+  if (config.nodeEnv !== "test") {
+    return 0;
+  }
+  return deviceBuckets.size;
+}
+
+/** Test-only: mark every bucket expired so the next request sweeps them. */
+export function expireAllInviteCreateDeviceRateLimitBucketsForTest(): void {
+  if (config.nodeEnv !== "test") {
+    return;
+  }
+  const now = Date.now();
+  for (const bucket of deviceBuckets.values()) {
+    bucket.resetAt = now - 1;
+  }
 }
