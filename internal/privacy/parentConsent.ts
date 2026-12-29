@@ -19,7 +19,13 @@ const COPPA_VERIFIED_METHODS = new Set<string>([
   ConsentMethod.knowledgeBasedVerified,
 ]);
 
-export function isCoppaVerifiedConsent(method: string): boolean {
+/** Subset of consent_method values that may be written after successful VPC. */
+export type CoppaVerifiedMethod =
+  | typeof ConsentMethod.paymentCardVerified
+  | typeof ConsentMethod.governmentIdVerified
+  | typeof ConsentMethod.knowledgeBasedVerified;
+
+export function isCoppaVerifiedConsent(method: string): method is CoppaVerifiedMethod {
   return COPPA_VERIFIED_METHODS.has(method);
 }
 
@@ -29,21 +35,27 @@ export function coppaVerifiedConsentMethodSqlList(): string {
 }
 
 export type CoppaVerificationProof = {
+  method: CoppaVerifiedMethod;
   verifier: string;
   verifiedAt: Date;
+  vendorRef: string;
 };
 
 /**
  * Future VPC integrators call this after a successful check; self-link and stubs never do.
  */
-export function consentMethodForSuccessfulVerification(
-  proof: CoppaVerificationProof,
-): ConsentMethodValue {
+export function consentMethodForSuccessfulVerification(proof: CoppaVerificationProof): CoppaVerifiedMethod {
+  if (!isCoppaVerifiedConsent(proof.method)) {
+    throw new Error(`COPPA verification proof method is not verified: ${proof.method}`);
+  }
   if (!proof.verifier?.trim()) {
     throw new Error("COPPA verification proof missing verifier");
   }
   if (!(proof.verifiedAt instanceof Date) || Number.isNaN(proof.verifiedAt.getTime())) {
     throw new Error("COPPA verification proof missing verifiedAt");
   }
-  return ConsentMethod.paymentCardVerified;
+  if (!proof.vendorRef?.trim()) {
+    throw new Error("COPPA verification proof missing vendorRef");
+  }
+  return proof.method;
 }

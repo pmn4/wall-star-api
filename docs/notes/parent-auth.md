@@ -5,7 +5,7 @@
 Under-13 players need **verifiable parental consent** before scores or aliases appear on public surfaces (leaderboard, feed, communities). Teens (`age_band` not under-13) are not gated by household consent.
 
 - **Self-link (internal / invite v0):** child device mints a short-lived link code; parent exchanges it for a `wsp_…` bearer token. Records `consent_method = unverified` — **not** COPPA-verified.
-- **Production path (planned):** third-party VPC writes `payment_card_verified`, `government_id_verified`, or `knowledge_based_verified` via `consentMethodForSuccessfulVerification` in `internal/privacy/parentConsent.ts` only.
+- **Production path (planned):** third-party VPC calls `consentMethodForSuccessfulVerification({ method, verifier, verifiedAt, vendorRef })` in `internal/privacy/parentConsent.ts` with an explicit `method` from the COPPA-verified subset only.
 
 Trust decisions live in:
 

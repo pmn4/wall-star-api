@@ -70,7 +70,13 @@ Video never uploads — no multipart media in `ROUTES.md`. `POST /v1/sets` store
 
 ## Known MVP risks (accepted by owner)
 
-The owner is reconsidering **COPPA-grade verifiable parental consent** and **Apple Declared Age Range**; this PR records `consent_method` and `age_source` on the server so both can be swapped without schema churn.
+**Decisions (owner):**
+
+- Use **Apple Declared Age Range** now (`age_source` on `player_profiles` records how age was signaled).
+- Under-13 players get **online features at launch only with COPPA-verified parental consent**; there is **no local-only mode**.
+- The **invite-only v0 exception** is **`ALLOW_UNVERIFIED_U13_CONSENT`** (default off; see below).
+
+`consent_method` and `age_source` are stored so VPC vendors and age policy can change without schema churn.
 
 - **Self-link / `unverified` consent:** A child can enter their own household link code and become their own “parent.” That path is **not** verifiable parental consent. It is gated behind `ALLOW_UNVERIFIED_U13_CONSENT` for invite-only v0 only (see below). Under-13 players still cannot appear publicly or publish sets unless the household passes `canPublishForPlayer` (verified VPC, or `unverified` while the flag is on). There is **no local-only mode** — under-13 online features at launch require COPPA-verified consent, except the explicit invite-only flag exception.
 - **Age band:** `age_source` is stored (`self_declared`, `apple_declared`, `apple_confirmed`) but the server does not yet verify Apple signals; under-13 gating still follows `playerRequiresParentHold`. Product intent is to lean on **Declared Age Range** and real VPC before broad launch.
@@ -89,7 +95,7 @@ The owner is reconsidering **COPPA-grade verifiable parental consent** and **App
 
 | | |
 |--|--|
-| **Method** | Require a parent, in connection with a **monetary transaction**, to use a credit card, debit card, or other online payment system that provides **notification of each discrete transaction to the primary account holder**, plus COPPA direct notice (16 CFR § 312.5(b)(2); 2013 COPPA Rule Statement of Basis, Federal Register Vol. 78 No. 12, pp. 3999+ — payment-methods discussion). |
+| **Method** | Require a parent, in connection with a **monetary transaction**, to use a credit card, debit card, or other online payment system that provides **notification of each discrete transaction to the primary account holder**, plus COPPA direct notice — see [16 CFR § 312.5(b)(2)(ii)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). |
 | **Example vendor** | [PRIVO Verifiable Parental Consent](https://www.privo.com/verifiable-parental-consent) (FTC-approved COPPA Safe Harbor; documents credit-card and ID-proofing flows). |
 | **Per-check cost** | **Unknown** for per-consent pricing — PRIVO states pricing is quote-based (“cost per user acquisition” or annual license); see [PRIVO help: What does it cost?](https://help.privo.com/knowledge/what-does-it-cost). PRIVO’s 2026 readiness blog cites broad **program** ranges ($10K–$50K+/year for startups/SMBs), not per-check: [2026 Readiness guide](https://www.privo.com/blog/2026-readiness). |
 | **Setup effort** | Medium: API integration + COPPA notice copy + webhook/callback handler; no ID images or PAN storage in Wall Star — store only `consent_method`, `consent_verified_at`, and a vendor reference id when the VPC callback succeeds. |
@@ -97,7 +103,9 @@ The owner is reconsidering **COPPA-grade verifiable parental consent** and **App
 
 ### Why “email plus” does not fit Wall Star
 
-The FTC retained **email plus** only for collections used **for internal use**, and stated that for uses involving **disclosure to the public or third parties**, operators must use **more reliable** methods (2013 COPPA Rule SBP, §312.5 “Sliding Scale (Email Plus) Method”; see also 64 FR 59901 on internal vs external disclosure risk). Wall Star **public leaderboards and feed show scores and allowlisted aliases** tied to child players — that is public disclosure, not internal-only use. **Email plus is therefore not an acceptable VPC method here.**
+Under the current COPPA Rule text, **email plus** (email or text message with confirmatory follow-up) is available only when the operator **does not “disclose”** children’s personal information as defined in § 312.2 — see [16 CFR § 312.5(b)(2)(viii)–(ix)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). Wall Star **public leaderboards and feed show scores and allowlisted aliases** tied to child players; that is not a no-disclosure, internal-only collection context. **Email plus is therefore not an acceptable VPC method here.**
+
+*(The FTC’s “Complying with COPPA: Frequently Asked Questions” page at `https://www.ftc.gov/business-guidance/resources/complying-coppa-frequently-asked-questions` returned HTTP 404 when checked for this doc; email-plus limitations above cite eCFR only.)*
 
 Similarly ruled out for this product (public child-attributed social surfaces):
 
@@ -108,6 +116,6 @@ Similarly ruled out for this product (public child-attributed social surfaces):
 
 | Method | Example / notes | Per-check cost | Integration effort | Source |
 |--------|-----------------|----------------|--------------------|--------|
-| **Government ID + face match** | FTC-approved FMVPI pattern (e.g. Riyo application letter, Nov 2015): [approval letter PDF](https://search.ftc.gov/system/files/documents/public_statements/881633/151119riyocoppaletter.pdf) | unknown | High (hosted capture; delete ID images at vendor) | FTC approval letter |
-| **Knowledge-based authentication** | Listed among evolving VPC approaches in vendor materials; confirm method against 16 CFR § 312.5(b)(1) “reasonably calculated” standard before relying | unknown | Medium | PRIVO 2026 readiness blog (not FTC primary source) |
-| **Signed form (mail/fax/scan) or video conference** | Enumerated in 16 CFR § 312.5(b)(1) non-exhaustive list (2013 SBP Appendix) | mail/ops cost | High friction | [COPPA Rule PDF appendix](https://search.ftc.gov/system/files/ftc_gov/pdf/cognospherea.pdf) |
+| **Government ID + face match** | Rule text: photographic ID + facial match with trained personnel — [16 CFR § 312.5(b)(2)(vii)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). FTC staff approval letters for specific vendors were not cited here (Riyo PDF link returned HTTP 500 when fetched). | unknown | High (hosted capture; delete ID images at vendor) | eCFR § 312.5(b)(2)(vii) |
+| **Knowledge-based authentication** | Enumerated in rule text — [16 CFR § 312.5(b)(2)(vi)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312) | unknown | Medium | eCFR § 312.5(b)(2)(vi) |
+| **Signed form (mail/fax/scan) or video conference** | Enumerated in rule text — [16 CFR § 312.5(b)(2)(i), (iv)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312) | mail/ops cost | High friction | eCFR § 312.5(b)(2) |
