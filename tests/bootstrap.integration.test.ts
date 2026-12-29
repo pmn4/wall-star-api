@@ -4,7 +4,13 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../src/app.js";
-import { clearLobbyStatsCache, loadLobbyStatsByGameId, loadLobbyStatsForGame } from "../src/bootstrap/gameLobbyStats.js";
+import {
+  armLobbyCacheWriteHoldForTests,
+  clearLobbyStatsCache,
+  loadLobbyStatsByGameId,
+  loadLobbyStatsForGame,
+  releaseLobbyCacheWriteHoldForTests,
+} from "../src/bootstrap/gameLobbyStats.js";
 import { readCachedLobbyStatsByGameId } from "../src/bootstrap/lobbyStatsCache.js";
 import { aliasRevealsPlayerId } from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
@@ -652,23 +658,11 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
 
     const { id: gameBeforeInvalidation } = await createPublishedTestGame(pool);
 
-    const origQuery = pool.query.bind(pool);
-    let releaseBatchQuery: (() => void) | undefined;
-    const batchGate = new Promise<void>((resolve) => {
-      releaseBatchQuery = resolve;
-    });
-    const spy = vi.spyOn(pool, "query").mockImplementation((...args: Parameters<typeof pool.query>) => {
-      const text = typeof args[0] === "string" ? args[0] : "";
-      if (text.includes("DISTINCT ON (gs.game_id, gs.player_profile_id)")) {
-        return batchGate.then(() => origQuery(...args));
-      }
-      return origQuery(...args);
-    });
-
+    armLobbyCacheWriteHoldForTests();
     const inFlight = loadLobbyStatsByGameId(pool);
     const { id: gameInsertedDuringInvalidation } = await createPublishedTestGame(pool);
     clearLobbyStatsCache();
-    releaseBatchQuery!();
+    releaseLobbyCacheWriteHoldForTests();
     await inFlight;
 
     const cached = readCachedLobbyStatsByGameId();
@@ -678,7 +672,6 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     expect(cached!.has(gameBeforeInvalidation)).toBe(true);
     expect(cached!.get(gameInsertedDuringInvalidation)?.participant_count).toBe(0);
 
-    spy.mockRestore();
     process.env.BOOTSTRAP_LOBBY_CACHE_MS = prevTtl ?? "0";
     clearLobbyStatsCache();
   });

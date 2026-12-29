@@ -135,6 +135,22 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
 
 let lobbyStatsLoadInFlight: Promise<Map<string, GameLobbyStats>> | null = null;
 
+/** Integration tests only: pause batched load before writing cache (after SQL returns). */
+let lobbyCacheWriteHold: Promise<void> | null = null;
+let releaseLobbyCacheWriteHold: (() => void) | null = null;
+
+export function armLobbyCacheWriteHoldForTests(): void {
+  lobbyCacheWriteHold = new Promise<void>((resolve) => {
+    releaseLobbyCacheWriteHold = resolve;
+  });
+}
+
+export function releaseLobbyCacheWriteHoldForTests(): void {
+  releaseLobbyCacheWriteHold?.();
+  lobbyCacheWriteHold = null;
+  releaseLobbyCacheWriteHold = null;
+}
+
 /** Lobby stats for every published game (bootstrap catalog). Uses batched SQL + short TTL cache. */
 export async function loadLobbyStatsByGameId(pool: Pool): Promise<Map<string, GameLobbyStats>> {
   const cached = readCachedLobbyStatsByGameId();
@@ -150,6 +166,9 @@ export async function loadLobbyStatsByGameId(pool: Pool): Promise<Map<string, Ga
   }
 
   const fresh = await lobbyStatsLoadInFlight;
+  if (lobbyCacheWriteHold) {
+    await lobbyCacheWriteHold;
+  }
   writeCachedLobbyStatsByGameId(fresh, epochAtStart);
   if (epochAtStart !== lobbyStatsCacheEpochForRead()) {
     return loadLobbyStatsByGameId(pool);
