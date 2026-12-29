@@ -22,7 +22,13 @@ Counts and leader include a player only when **all** hold:
 1. ≥1 `set_records` row for the game with `published_to_leaderboard = true`
 2. `parent_settings.leaderboard_opt_in = true` for their household
 3. `player_game_privacy.show_on_leaderboard = true`
-4. Leader `leaderboard_display_name` comes from `player_game_leaderboard_names` when present; otherwise `ensureLeaderboardAlias` on read (same as the paginated leaderboard route — never claim `display_name`). If alias resolution fails for a game, `current_leader` is `null` but `participant_count` is still returned.
+4. Leader `leaderboard_display_name` follows `games-leaderboard.md` provenance rules (`source = generated` + allowlist, else ephemeral). Reads never mutate alias rows. If alias resolution throws, `current_leader` is `null` but `participant_count` is still returned.
+
+### Performance & rate limits
+
+- Lobby stats for all games are loaded with **batched SQL** (constant query count vs. game count) via `loadLobbyStatsByGameId`.
+- An in-process cache TTL defaults to **5 seconds** (`BOOTSTRAP_LOBBY_CACHE_MS`; set `0` to disable, e.g. in tests). **`clearLobbyStatsCache()`** runs after parent approval publishes sets. Player/household opt-out writes have no public PATCH route yet — until one exists, opt-out done outside the API can leave bootstrap stale up to the TTL (leaderboard route is uncached).
+- Anonymous `GET /v1/bootstrap`, `GET /v1/games/:gameId`, and `GET /v1/games/:gameId/leaderboard` share a per-IP rate limit (default **120 / minute**, env `PUBLIC_READ_RATE_LIMIT_MAX`). Excess → **429** `{ "code": "rate_limited", ... }`.
 
 Held / rejected / unpublished sets never qualify.
 

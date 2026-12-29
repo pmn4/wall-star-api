@@ -3,9 +3,10 @@ import type { FastifyInstance } from "fastify";
 import { loadBootstrapGames, loadBootstrapRoutines } from "../bootstrap/loadCatalog.js";
 import { getPool } from "../db.js";
 import { errorBody, ApiErrorCode } from "../errors.js";
+import { publicReadRateLimit } from "../middleware/publicRateLimit.js";
 
 export async function registerBootstrapRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/v1/bootstrap", async (_request, reply) => {
+  app.get("/v1/bootstrap", { config: { rateLimit: publicReadRateLimit() } }, async (_request, reply) => {
     const pool = getPool();
     try {
       const [games, routines, taunts, badges, communities] = await Promise.all([

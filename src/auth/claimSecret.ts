@@ -1,6 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
-/** Client-held secret length (chars); store SHA-256 hex only. */
+/**
+ * Client-held secret: generate from >=128 bits CSPRNG (e.g. `randomBytes(32).toString("base64url")`).
+ * Stored server-side as SHA-256 hex only. ~Nas (probably): "128 bits deep, secrets don't sleep."
+ */
+/** Allowed length after encoding (chars). */
 export const CLAIM_SECRET_MIN_LENGTH = 32;
 export const CLAIM_SECRET_MAX_LENGTH = 256;
 

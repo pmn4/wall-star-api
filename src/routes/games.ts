@@ -10,6 +10,7 @@ import { rankPublishedLeaderboard } from "../games/leaderboardQuery.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { getPool } from "../db.js";
 import { ApiErrorCode, errorBody } from "../errors.js";
+import { publicReadRateLimit } from "../middleware/publicRateLimit.js";
 
 type GameDetailRow = {
   id: string;
@@ -23,7 +24,7 @@ type GameDetailRow = {
 };
 
 export async function registerGameRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/v1/games/:gameId", async (request, reply) => {
+  app.get("/v1/games/:gameId", { config: { rateLimit: publicReadRateLimit() } }, async (request, reply) => {
     const { gameId } = request.params as { gameId: string };
     try {
       const pool = getPool();
@@ -75,7 +76,10 @@ export async function registerGameRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.get("/v1/games/:gameId/leaderboard", async (request, reply) => {
+  app.get(
+    "/v1/games/:gameId/leaderboard",
+    { config: { rateLimit: publicReadRateLimit() } },
+    async (request, reply) => {
     const { gameId } = request.params as { gameId: string };
     const paginationResult = parseLeaderboardPagination(request.query as Record<string, unknown>);
     if (!paginationResult.ok) {
@@ -118,5 +122,6 @@ export async function registerGameRoutes(app: FastifyInstance): Promise<void> {
     } catch {
       void reply.status(503).send(errorBody(ApiErrorCode.internal, "Leaderboard unavailable"));
     }
-  });
+  },
+  );
 }

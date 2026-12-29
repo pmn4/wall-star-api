@@ -21,7 +21,7 @@ Response includes plaintext `device_token` once (`wst_…` prefix).
 | `age_band` | string | no | If present, must be string |
 | `device_install_id` | string | no | If present, must be UUID string |
 | `invite_code` | string | no | If present, must be string |
-| `claim_secret` | string | no | If present, **32–256 characters** (client-generated, store in Keychain) |
+| `claim_secret` | string | no | If present, **32–256 characters**. Clients **must** generate it from **≥128 bits of CSPRNG** (e.g. Node `randomBytes(32).toString("base64url")` or Swift `SecRandomCopyBytes` → base64url). Store in Keychain. |
 
 Headers:
 
@@ -58,6 +58,8 @@ Same `device_install_id` already claimed. Proof of possession (**one of**):
 2. `claim_secret` matching the stored hash (lost-response / offline retry).
 
 On success: same `player_profile_id` / `household_id`; **token rotation** (old credential revoked, new `device_token` in body). `account_state` follows latest onboarding approval status (not `is_under_13` alone).
+
+When `claim_secret_hash` was never stored (first claim omitted `claim_secret`) but the client proves replay with `Authorization: Bearer`, a **`claim_secret` in the same request** is hashed and stored **once** (never overwrites an existing hash) so lost-response `claim_secret` replay works later.
 
 ### `claim_secret` replay (`200 OK`)
 

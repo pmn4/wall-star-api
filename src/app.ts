@@ -4,6 +4,7 @@ import swaggerUi from "@fastify/swagger-ui";
 
 import { ApiError, errorBody, ApiErrorCode } from "./errors.js";
 import { registerIdempotency } from "./middleware/idempotency.js";
+import { registerPublicRateLimitPlugin } from "./middleware/publicRateLimit.js";
 import { registerBadgeRoutes } from "./routes/badges.js";
 import { registerBootstrapRoutes } from "./routes/bootstrap.js";
 import { registerGameRoutes } from "./routes/games.js";
@@ -17,7 +18,12 @@ import { registerV1Routes } from "./routes/v1.js";
 import { registerAdminRequestLog } from "./middleware/adminRequestLog.js";
 
 export async function buildApp() {
-  const app = Fastify({ logger: true });
+  // Heroku: trust the immediate peer (router) so request.ip comes from X-Forwarded-For. Fastify v5
+  // no longer accepts trustProxy as a hop count number; verify request.ip on a review app before deploy.
+  const app = Fastify({
+    logger: true,
+    trustProxy: (_address, hop) => hop === 0,
+  });
 
   await app.register(swagger, {
     openapi: {
@@ -41,6 +47,7 @@ export async function buildApp() {
   });
 
   await registerIdempotency(app);
+  await registerPublicRateLimitPlugin(app);
   await registerAdminRequestLog(app);
   await registerHealthRoutes(app);
   await registerBootstrapRoutes(app);
