@@ -11,7 +11,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/games/:gameId/leaderboard` | **Implemented** — public; published sets only; paginated |
 | POST | `/v1/games/:gameId/sessions` | Stub |
 | GET | `/v1/sessions/:sessionId` | Stub |
-| POST | `/v1/sets` | **Implemented** — device token auth; idempotent on `client_set_id`; `new_badges` on success |
+| POST | `/v1/sets` | **Implemented** — device token auth; idempotent on `client_set_id`; `new_badges`, `personal_best`, `streak`, `publish_status` (see `docs/notes/set-upload-stats.md`) |
 | GET | `/v1/sets/:setId` | Stub |
 | GET | `/v1/routines` | Stub |
 | GET | `/v1/routines/:routineId` | Stub |
