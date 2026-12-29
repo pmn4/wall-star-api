@@ -1,15 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
-import { checkDatabase } from "../src/db.js";
-
-const dbReady = async (): Promise<boolean> => {
-  try {
-    return await checkDatabase();
-  } catch {
-    return false;
-  }
-};
+import { requireIntegrationDatabase } from "./integrationDb.js";
 
 describe("invite + set routes (integration)", () => {
   let skip = true;
@@ -17,7 +9,7 @@ describe("invite + set routes (integration)", () => {
 
   beforeAll(async () => {
     app = await buildApp();
-    skip = !(await dbReady());
+    skip = !(await requireIntegrationDatabase());
   });
 
   afterAll(async () => {
@@ -52,23 +44,35 @@ describe("invite + set routes (integration)", () => {
     expect(body.code).toBe("invite_expired");
   });
 
-  it("accepts idempotent POST /v1/sets", async () => {
+  it("accepts idempotent POST /v1/sets with device token", async () => {
     if (skip) {
       return;
     }
+    const claim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Test Idempotent Sets",
+        age_band: "teen",
+      },
+    });
+    expect(claim.statusCode).toBe(201);
+    const claimed = claim.json() as { player_profile_id: string; device_token: string };
+
     const clientSetId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const payload = {
       client_set_id: clientSetId,
-      client_player_id: "player-primary",
+      client_player_id: claimed.player_profile_id,
       game_id: "game-team-wed",
       mode: "lockedIn",
       total_reps: 12,
       duration_seconds: 45,
     };
+    const auth = { authorization: `Bearer ${claimed.device_token}` };
     const first = await app.inject({
       method: "POST",
       url: "/v1/sets",
-      headers: { "idempotency-key": clientSetId },
+      headers: { ...auth, "idempotency-key": clientSetId },
       payload,
     });
     expect(first.statusCode).toBe(201);
@@ -76,11 +80,12 @@ describe("invite + set routes (integration)", () => {
     const second = await app.inject({
       method: "POST",
       url: "/v1/sets",
-      headers: { "idempotency-key": clientSetId },
+      headers: { ...auth, "idempotency-key": clientSetId },
       payload,
     });
     expect(second.statusCode).toBe(200);
-    const body = second.json() as { idempotent: boolean };
+    const body = second.json() as { idempotent: boolean; status: string };
     expect(body.idempotent).toBe(true);
+    expect(body.status).toBe("posted");
   });
 });

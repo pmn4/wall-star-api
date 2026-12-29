@@ -1,9 +1,9 @@
 import type { FastifyInstance } from "fastify";
 
+import { parseUuid, requireDevicePrincipal } from "../auth/deviceToken.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
-
-const IOS_DEMO_PLAYER_ID = "e6666666-6666-4666-8666-666666666666";
+import { resolveSetUploadStatus, shouldPublishSetOnCreate } from "../setStatus.js";
 
 type SetBody = {
   client_set_id?: string;
@@ -20,15 +20,6 @@ type SetBody = {
   routine_title?: string;
 };
 
-function parseUuid(value: string | undefined): string | null {
-  if (!value) {
-    return null;
-  }
-  const uuidRe =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  return uuidRe.test(value) ? value : null;
-}
-
 async function resolveGameId(gameRef: string | undefined): Promise<string | null> {
   if (!gameRef) {
     return null;
@@ -43,10 +34,37 @@ async function resolveGameId(gameRef: string | undefined): Promise<string | null
 
 export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/sets", async (request, reply) => {
+    let principal;
+    try {
+      principal = await requireDevicePrincipal(request);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        return;
+      }
+      throw err;
+    }
+
     const body = request.body as SetBody;
     const clientSetId = parseUuid(body.client_set_id);
     if (!clientSetId) {
       void reply.status(400).send(errorBody(ApiErrorCode.validation, "client_set_id must be a UUID"));
+      return;
+    }
+
+    if (body.client_player_id == null || body.client_player_id === "") {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "client_player_id is required"));
+      return;
+    }
+    const clientPlayerId = parseUuid(body.client_player_id);
+    if (!clientPlayerId) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "client_player_id must be a UUID"));
+      return;
+    }
+    if (clientPlayerId.toLowerCase() !== principal.playerProfileId.toLowerCase()) {
+      void reply
+        .status(403)
+        .send(errorBody(ApiErrorCode.forbidden, "client_player_id must match the device token player"));
       return;
     }
 
@@ -58,15 +76,30 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const pool = getPool();
-      const existing = await pool.query<{ id: string }>(
-        `SELECT id::text FROM set_records WHERE client_set_id = $1`,
+      const existing = await pool.query<{
+        id: string;
+        published_to_leaderboard: boolean;
+        owner_player_id: string;
+      }>(
+        `SELECT sr.id::text, sr.published_to_leaderboard, gs.player_profile_id::text AS owner_player_id
+         FROM set_records sr
+         JOIN game_sessions gs ON gs.id = sr.game_session_id
+         WHERE sr.client_set_id = $1`,
         [clientSetId],
       );
       if (existing.rowCount && existing.rows[0]) {
+        const row = existing.rows[0];
+        if (row.owner_player_id.toLowerCase() !== principal.playerProfileId.toLowerCase()) {
+          void reply
+            .status(409)
+            .send(errorBody(ApiErrorCode.conflict, "client_set_id belongs to another player"));
+          return;
+        }
+        const status = await resolveSetUploadStatus(principal.playerProfileId, row.published_to_leaderboard);
         void reply.status(200).send({
-          id: existing.rows[0].id,
+          id: row.id,
           client_set_id: clientSetId,
-          status: "accepted",
+          status,
           idempotent: true,
         });
         return;
@@ -78,13 +111,13 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
         return;
       }
 
-      const playerId = parseUuid(body.client_player_id) ?? IOS_DEMO_PLAYER_ID;
+      const publishNow = await shouldPublishSetOnCreate(principal.playerProfileId);
 
       const session = await pool.query<{ id: string }>(
         `INSERT INTO game_sessions (game_id, player_profile_id)
          VALUES ($1, $2)
          RETURNING id::text`,
-        [gameId, playerId],
+        [gameId, principal.playerProfileId],
       );
       const sessionId = session.rows[0]?.id;
       if (!sessionId) {
@@ -92,17 +125,18 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const duration = body.duration_seconds ?? 60;
-      const inserted = await pool.query<{ id: string }>(
+      const inserted = await pool.query<{ id: string; published_to_leaderboard: boolean }>(
         `INSERT INTO set_records (
            client_set_id, game_session_id, rep_count, duration_seconds,
            published_to_leaderboard, metadata
-         ) VALUES ($1, $2, $3, $4, true, $5::jsonb)
-         RETURNING id::text`,
+         ) VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+         RETURNING id::text, published_to_leaderboard`,
         [
           clientSetId,
           sessionId,
           totalReps,
           duration,
+          publishNow,
           JSON.stringify({
             mode: body.mode,
             right_reps: body.right_reps,
@@ -116,10 +150,16 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
         ],
       );
 
+      const setRow = inserted.rows[0];
+      const status = await resolveSetUploadStatus(
+        principal.playerProfileId,
+        setRow?.published_to_leaderboard ?? false,
+      );
+
       void reply.status(201).send({
-        id: inserted.rows[0]?.id,
+        id: setRow?.id,
         client_set_id: clientSetId,
-        status: "accepted",
+        status,
         idempotent: false,
       });
     } catch (err) {

@@ -11,18 +11,18 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/games/:gameId/leaderboard` | Stub |
 | POST | `/v1/games/:gameId/sessions` | Stub |
 | GET | `/v1/sessions/:sessionId` | Stub |
-| POST | `/v1/sets` | **Implemented** — idempotent on `client_set_id` |
+| POST | `/v1/sets` | **Implemented** — device token auth; idempotent on `client_set_id` |
 | GET | `/v1/sets/:setId` | Stub |
 | GET | `/v1/routines` | Stub |
 | GET | `/v1/routines/:routineId` | Stub |
 | POST | `/v1/invites` | Stub |
 | GET | `/v1/invites/resolve/:code` | **Implemented** — public invite lookup |
 | POST | `/v1/invites/:id/retry` | **Implemented** — refresh failed invite |
-| POST | `/v1/onboarding/claim` | **Implemented** — MVP device claim |
+| POST | `/v1/onboarding/claim` | **Implemented** — household + player + device token |
 | POST | `/v1/households` | Stub |
 | GET | `/v1/households/me` | Stub |
 | GET | `/v1/parent/approvals` | Stub + **parent guard** |
-| POST | `/v1/parent/approvals/:requestId/approve` | Stub |
+| POST | `/v1/parent/approvals/:requestId/approve` | **Implemented** — publishes held sets |
 | POST | `/v1/parent/approvals/:requestId/deny` | Stub |
 | GET | `/v1/parent/settings` | Stub + **parent guard** |
 | PATCH | `/v1/parent/settings` | Stub |
@@ -37,7 +37,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 ## Headers
 
 - `Idempotency-Key` — recorded on mutating routes (stub persistence in `idempotency_keys`).
-- `Authorization` — parent routes expect `Bearer parent:<uuid>` until real auth ships.
+- `Authorization` — `POST /v1/sets` expects `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
 
 ## Errors
 

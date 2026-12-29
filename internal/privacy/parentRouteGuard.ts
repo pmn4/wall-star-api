@@ -1,19 +1,54 @@
+import { createHash } from "node:crypto";
+
 import type { FastifyReply, FastifyRequest } from "fastify";
 
+import { parseUuid } from "../../src/auth/deviceToken.js";
+import { getPool } from "../../src/db.js";
 import { ApiError, ApiErrorCode } from "../../src/errors.js";
 
 /**
- * Stub: require `Authorization: Bearer parent:<uuid>` until Sign in with Apple lands.
+ * Require `Authorization: Bearer parent:<parent_accounts.id>` until Sign in with Apple lands.
  */
-export function requireParentPrincipal(
+export async function requireParentPrincipal(
   request: FastifyRequest,
   _reply: FastifyReply,
-): { parentAccountId: string; householdId: string } {
+): Promise<{ parentAccountId: string; householdId: string }> {
   const auth = request.headers.authorization;
-  const match = auth?.match(/^Bearer parent:([0-9a-f-]{36})$/i);
-  if (!match) {
+  const bearer = auth?.match(/^Bearer\s+(\S+)$/i);
+  if (!bearer?.[1]) {
     throw new ApiError(ApiErrorCode.unauthorized, "Parent token required", 401);
   }
-  // Stub ties parent id to household id for local dev.
-  return { parentAccountId: match[1], householdId: match[1] };
+  const token = bearer[1];
+
+  if (token.toLowerCase().startsWith("wst_")) {
+    throw new ApiError(ApiErrorCode.forbidden, "Device token cannot access parent routes", 403);
+  }
+
+  const parentMatch = token.match(/^parent:([0-9a-f-]{36})$/i);
+  if (!parentMatch?.[1]) {
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    const pool = getPool();
+    const deviceRow = await pool.query(`SELECT id FROM device_credentials WHERE token_hash = $1 LIMIT 1`, [
+      tokenHash,
+    ]);
+    if (deviceRow.rowCount) {
+      throw new ApiError(ApiErrorCode.forbidden, "Device token cannot access parent routes", 403);
+    }
+    throw new ApiError(ApiErrorCode.unauthorized, "Parent token required", 401);
+  }
+
+  const parentAccountId = parentMatch[1];
+  const pool = getPool();
+  const result = await pool.query<{ household_id: string }>(
+    `SELECT household_id::text FROM parent_accounts WHERE id = $1::uuid LIMIT 1`,
+    [parentAccountId],
+  );
+  if (!result.rows[0]) {
+    throw new ApiError(ApiErrorCode.unauthorized, "Unknown parent account", 401);
+  }
+  return { parentAccountId, householdId: result.rows[0].household_id };
+}
+
+export function parseApprovalRequestId(requestId: string): string | null {
+  return parseUuid(requestId);
 }
