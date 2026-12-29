@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { getPool } from "../src/db.js";
 import {
@@ -64,6 +64,10 @@ describe(
       },
     );
     await app.ready();
+  });
+
+  afterEach(() => {
+    setIdempotencyTestHooks(undefined);
   });
 
   afterAll(async () => {
@@ -256,17 +260,20 @@ describe(
     });
 
     mode = "ok";
-    const waiter = await app.inject({
-      method: "POST",
-      url: "/v1/test/idempotency/harness",
-      headers: { "idempotency-key": key },
-      payload: { n: 5 },
-    });
-    setIdempotencyTestHooks(undefined);
+    try {
+      const waiter = await app.inject({
+        method: "POST",
+        url: "/v1/test/idempotency/harness",
+        headers: { "idempotency-key": key },
+        payload: { n: 5 },
+      });
 
-    expect(waiter.statusCode).toBe(201);
-    expect(waiter.headers["idempotency-replayed"]).toBe("true");
-    expect((waiter.json() as { ok: string }).ok).toBe(completedBody.ok);
+      expect(waiter.statusCode).toBe(201);
+      expect(waiter.headers["idempotency-replayed"]).toBe("true");
+      expect((waiter.json() as { ok: string }).ok).toBe(completedBody.ok);
+    } finally {
+      setIdempotencyTestHooks(undefined);
+    }
 
     releaseHold?.();
     await inFlight;

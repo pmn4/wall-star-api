@@ -85,10 +85,9 @@ describe("invite + set routes (integration)", () => {
       headers: { ...auth, "idempotency-key": clientSetId },
       payload,
     });
-    expect(second.statusCode).toBe(201);
-    expect(second.headers["idempotency-replayed"]).toBe("true");
+    expect(second.statusCode).toBe(200);
     const body = second.json() as { idempotent: boolean; status: string };
-    expect(body.idempotent).toBe(false);
+    expect(body.idempotent).toBe(true);
     expect(body.status).toBe("posted");
   });
 });

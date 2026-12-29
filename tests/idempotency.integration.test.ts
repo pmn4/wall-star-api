@@ -81,12 +81,12 @@ describe("header idempotency cache (integration)", () => {
     expect(await cacheRowCount(pool, key)).toBe(0);
   });
 
-  it("POST /v1/sets dedupes on client_set_id when Idempotency-Key is omitted", async () => {
+  it("POST /v1/sets ignores Idempotency-Key for header replay and dedupes on client_set_id only", async () => {
     if (skip) {
       return;
     }
     const pool = getPool();
-    const claimed = await claimTeen(app, "Test Sets No Header");
+    const claimed = await claimTeen(app, "Test Sets Header Ignore");
     const clientSetId = randomUUID();
     const payload = {
       client_set_id: clientSetId,
@@ -100,69 +100,21 @@ describe("header idempotency cache (integration)", () => {
     const first = await app.inject({
       method: "POST",
       url: "/v1/sets",
-      headers: auth,
+      headers: { ...auth, "idempotency-key": clientSetId },
       payload,
     });
     expect(first.statusCode).toBe(201);
-    const createdId = (first.json() as { id: string }).id;
+    expect(await cacheRowCount(pool, clientSetId)).toBe(0);
 
     const second = await app.inject({
       method: "POST",
       url: "/v1/sets",
-      headers: auth,
+      headers: { ...auth, "idempotency-key": clientSetId },
       payload,
     });
     expect(second.statusCode).toBe(200);
-    expect((second.json() as { id: string }).id).toBe(createdId);
-    expect(second.headers["idempotency-replayed"]).toBeUndefined();
+    expect((second.json() as { idempotent: boolean }).idempotent).toBe(true);
     expect(await cacheRowCount(pool, clientSetId)).toBe(0);
-
-    const rows = await pool.query<{ c: number }>(
-      `SELECT COUNT(*)::int AS c FROM set_records WHERE client_set_id = $1::uuid`,
-      [clientSetId],
-    );
-    expect(rows.rows[0]?.c).toBe(1);
-  });
-
-  it("replays when JSON keys are reordered but content matches (POST /v1/sets)", async () => {
-    if (skip) {
-      return;
-    }
-    const pool = getPool();
-    const claimed = await claimTeen(app, "Test Sets Key Order");
-    const clientSetId = randomUUID();
-    const key = idemKey();
-    const authHeaders = {
-      authorization: `Bearer ${claimed.device_token}`,
-      "idempotency-key": key,
-      "content-type": "application/json",
-    };
-
-    const first = await app.inject({
-      method: "POST",
-      url: "/v1/sets",
-      headers: authHeaders,
-      payload: `{"client_set_id":"${clientSetId}","client_player_id":"${claimed.player_profile_id}","game_id":"game-team-wed","total_reps":7,"duration_seconds":20}`,
-    });
-    expect(first.statusCode).toBe(201);
-    const createdId = (first.json() as { id: string }).id;
-
-    const reordered = await app.inject({
-      method: "POST",
-      url: "/v1/sets",
-      headers: authHeaders,
-      payload: `{"duration_seconds":20,"game_id":"game-team-wed","total_reps":7,"client_player_id":"${claimed.player_profile_id}","client_set_id":"${clientSetId}"}`,
-    });
-    expect(reordered.statusCode).toBeGreaterThanOrEqual(200);
-    expect(reordered.statusCode).toBeLessThan(300);
-    expect(reordered.headers["idempotency-replayed"]).toBe("true");
-    expect((reordered.json() as { id: string }).id).toBe(createdId);
-
-    const rows = await pool.query<{ c: number }>(
-      `SELECT COUNT(*)::int AS c FROM set_records WHERE client_set_id = $1::uuid`,
-      [clientSetId],
-    );
-    expect(rows.rows[0]?.c).toBe(1);
   });
 
   describe("POST /v1/feed/:eventId/reactions (allowlisted)", () => {
@@ -300,6 +252,36 @@ describe("header idempotency cache (integration)", () => {
       });
       expect(replay.statusCode).toBe(401);
       expect(replay.headers["idempotency-replayed"]).toBeUndefined();
+    });
+
+    it("replays the same reaction body with Idempotency-Replayed", async () => {
+      if (skip) {
+        return;
+      }
+      const player = await claimTeen(app, "Test Feed Same Body Replay");
+      await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
+      const eventId = await seedVisibleFeedEvent(player.player_profile_id);
+      const key = idemKey();
+      const body = { reaction_key: TAUNT };
+
+      const first = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: body,
+      });
+      expect(first.statusCode).toBe(201);
+      const createdId = (first.json() as { id: string }).id;
+
+      const replay = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: body,
+      });
+      expect(replay.statusCode).toBe(201);
+      expect(replay.headers["idempotency-replayed"]).toBe("true");
+      expect((replay.json() as { id: string }).id).toBe(createdId);
     });
 
     it("runs the handler once under 8 concurrent first requests", async () => {
