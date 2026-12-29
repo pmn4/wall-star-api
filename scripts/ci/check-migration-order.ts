@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * CI helper: ensure new migration files sort after every migration on the merge base.
+ * CI helper: ensure new migration files sort after every migration on the base ref tip.
  */
 import { execFileSync } from "node:child_process";
 
