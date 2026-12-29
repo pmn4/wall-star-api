@@ -207,7 +207,34 @@ async function acquireReservation(
   return { acquired: false, ownerToken };
 }
 
-async function waitForCompletedRow(
+export type IdempotencyTestHookContext = {
+  pool: Pool;
+  principalId: string;
+  route: string;
+  idempotencyKey: string;
+};
+
+type WaitForCompletedRowFn = (
+  pool: Pool,
+  principalId: string,
+  route: string,
+  idempotencyKey: string,
+) => Promise<CacheRow | undefined>;
+
+export type IdempotencyTestHooks = {
+  /** Vitest integration only; production leaves hooks unset. */
+  waitForCompletedRow?: WaitForCompletedRowFn;
+  afterAcquireFailsBeforeReload?: (ctx: IdempotencyTestHookContext) => Promise<void>;
+};
+
+let idempotencyTestHooks: IdempotencyTestHooks | undefined;
+
+/** Test seam: no-op in production when hooks are unset. */
+export function setIdempotencyTestHooks(hooks: IdempotencyTestHooks | undefined): void {
+  idempotencyTestHooks = hooks;
+}
+
+async function waitForCompletedRowImpl(
   pool: Pool,
   principalId: string,
   route: string,
@@ -231,6 +258,19 @@ async function waitForCompletedRow(
     pollMs = Math.min(pollMs * 2, POLL_INTERVAL_MAX_MS);
   }
   return undefined;
+}
+
+async function waitForCompletedRow(
+  pool: Pool,
+  principalId: string,
+  route: string,
+  idempotencyKey: string,
+): Promise<CacheRow | undefined> {
+  const override = idempotencyTestHooks?.waitForCompletedRow;
+  if (override) {
+    return override(pool, principalId, route, idempotencyKey);
+  }
+  return waitForCompletedRowImpl(pool, principalId, route, idempotencyKey);
 }
 
 function sendInProgress(reply: FastifyReply): void {
@@ -375,6 +415,10 @@ export async function registerIdempotency(app: FastifyInstance): Promise<void> {
               ownerToken: reservation.ownerToken,
             });
             return;
+          }
+          const hook = idempotencyTestHooks?.afterAcquireFailsBeforeReload;
+          if (hook) {
+            await hook({ pool, principalId, route, idempotencyKey });
           }
           const afterWait = await loadCacheRow(pool, principalId, route, idempotencyKey);
           if (afterWait && afterWait.response_status !== RESERVATION_STATUS && !rowIsExpired(afterWait)) {

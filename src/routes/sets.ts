@@ -14,14 +14,26 @@ import {
 import { shouldPublishSetOnCreate } from "../setStatus.js";
 
 export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
-  app.post("/v1/sets", async (request, reply) => {
+  app.post(
+    "/v1/sets",
+    {
+      config: {
+        headerIdempotency: {
+          responseIsSecretFree: true,
+          resolvePrincipalId: async (request) => {
+            const principal = await requireDevicePrincipal(request);
+            return principal.credentialId;
+          },
+        },
+      },
+    },
+    async (request, reply) => {
     let principal;
     try {
       principal = await requireDevicePrincipal(request);
     } catch (err) {
       if (err instanceof ApiError) {
-        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
-        return;
+        return reply.status(err.statusCode).send(errorBody(err.code, err.message));
       }
       throw err;
     }
@@ -31,17 +43,15 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
       body = parseSetUploadBody(request.body);
     } catch (err) {
       if (err instanceof ApiError) {
-        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
-        return;
+        return reply.status(err.statusCode).send(errorBody(err.code, err.message));
       }
       throw err;
     }
 
     if (body.clientPlayerId.toLowerCase() !== principal.playerProfileId.toLowerCase()) {
-      void reply
+      return reply
         .status(403)
         .send(errorBody(ApiErrorCode.forbidden, "client_player_id must match the device token player"));
-      return;
     }
 
     try {
@@ -49,10 +59,9 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
       const existing = await findExistingSetByClientId(pool, body.clientSetId);
       if (existing) {
         if (existing.owner_player_id.toLowerCase() !== principal.playerProfileId.toLowerCase()) {
-          void reply
+          return reply
             .status(409)
             .send(errorBody(ApiErrorCode.conflict, "client_set_id belongs to another player"));
-          return;
         }
         const payload = await buildSetUploadPayload({
           pool,
@@ -66,15 +75,13 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
           runPostCommitSideEffects: false,
           log: request.log,
         });
-        void reply.status(200).send(payload);
-        return;
+        return reply.status(200).send(payload);
       }
 
       const gameRow = body.gameIdRaw ? await resolveGameRef(body.gameIdRaw) : null;
       const gameId = gameRow?.id ?? null;
       if (!gameId) {
-        void reply.status(400).send(errorBody(ApiErrorCode.validation, "Unknown game_id"));
-        return;
+        return reply.status(400).send(errorBody(ApiErrorCode.validation, "Unknown game_id"));
       }
 
       const publishNow = await shouldPublishSetOnCreate(principal.playerProfileId);
@@ -87,10 +94,9 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
           const raced = await findExistingSetByClientId(pool, body.clientSetId);
           if (raced) {
             if (raced.owner_player_id.toLowerCase() !== principal.playerProfileId.toLowerCase()) {
-              void reply
+              return reply
                 .status(409)
                 .send(errorBody(ApiErrorCode.conflict, "client_set_id belongs to another player"));
-              return;
             }
             const payload = await buildSetUploadPayload({
               pool,
@@ -104,8 +110,7 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
               runPostCommitSideEffects: false,
               log: request.log,
             });
-            void reply.status(200).send(payload);
-            return;
+            return reply.status(200).send(payload);
           }
         }
         throw err;
@@ -124,13 +129,14 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
         log: request.log,
       });
 
-      void reply.status(201).send(payload);
+      return reply.status(201).send(payload);
     } catch (err) {
       if (err instanceof ApiError) {
         throw err;
       }
       request.log.error({ err }, "set upload failed");
-      void reply.status(503).send(errorBody(ApiErrorCode.internal, "Set upload unavailable"));
+      return reply.status(503).send(errorBody(ApiErrorCode.internal, "Set upload unavailable"));
     }
-  });
+  },
+  );
 }

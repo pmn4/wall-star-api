@@ -23,8 +23,7 @@ export function parseReactionKey(body: ReactionBody): string {
   if (typeof raw !== "string") {
     throw new ApiError(ApiErrorCode.validation, "reaction_key is required", 400);
   }
-  // Underscore-prefixed keys are ignored (client debug); they still participate in idempotency hashing.
-  const extraKeys = Object.keys(body).filter((k) => k !== "reaction_key" && !k.startsWith("_"));
+  const extraKeys = Object.keys(body).filter((k) => k !== "reaction_key");
   if (extraKeys.length > 0) {
     throw new ApiError(ApiErrorCode.validation, "Unexpected fields in request body", 400);
   }

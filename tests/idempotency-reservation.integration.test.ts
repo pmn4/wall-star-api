@@ -4,8 +4,11 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { getPool } from "../src/db.js";
-import { IN_PROGRESS_MAX_WAIT_MS, STALE_RESERVATION_MS } from "../src/middleware/idempotency.js";
-import { registerIdempotency } from "../src/middleware/idempotency.js";
+import {
+  registerIdempotency,
+  setIdempotencyTestHooks,
+  STALE_RESERVATION_MS,
+} from "../src/middleware/idempotency.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const TEST_ROUTE = "POST /v1/test/idempotency/harness";
@@ -64,6 +67,7 @@ describe(
   });
 
   afterAll(async () => {
+    setIdempotencyTestHooks(undefined);
     if (!skip) {
       await app.close();
     }
@@ -238,15 +242,18 @@ describe(
     }
 
     const completedBody = { ok: "completed-after-wait-timeout" };
-    const completeAfterWait = setTimeout(() => {
-      void pool.query(
-        `UPDATE idempotency_keys
-         SET response_status = 201,
-             response_body = $3::jsonb
-         WHERE principal_id = $1 AND idempotency_key = $2`,
-        [TEST_PRINCIPAL, key, JSON.stringify(completedBody)],
-      );
-    }, IN_PROGRESS_MAX_WAIT_MS + 50);
+    setIdempotencyTestHooks({
+      waitForCompletedRow: async () => undefined,
+      afterAcquireFailsBeforeReload: async (ctx) => {
+        await ctx.pool.query(
+          `UPDATE idempotency_keys
+           SET response_status = 201,
+               response_body = $3::jsonb
+           WHERE principal_id = $1 AND idempotency_key = $2`,
+          [ctx.principalId, ctx.idempotencyKey, JSON.stringify(completedBody)],
+        );
+      },
+    });
 
     mode = "ok";
     const waiter = await app.inject({
@@ -255,7 +262,7 @@ describe(
       headers: { "idempotency-key": key },
       payload: { n: 5 },
     });
-    clearTimeout(completeAfterWait);
+    setIdempotencyTestHooks(undefined);
 
     expect(waiter.statusCode).toBe(201);
     expect(waiter.headers["idempotency-replayed"]).toBe("true");

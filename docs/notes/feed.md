@@ -14,7 +14,7 @@ Only posted sets from players who pass leaderboard visibility (household opt-in 
 
 ## `POST /v1/feed/:eventId/reactions`
 
-Bearer device token required. Body: `{ "reaction_key": "<taunt id>" }` only — no extra fields (except ignored underscore-prefixed keys), no free text.
+Bearer device token required. Body: `{ "reaction_key": "<taunt id>" }` only — no extra fields, no free text.
 
 **Semantics:** one row per `(feed_event, reactor player, reaction_key)`; repeating the same key upserts in place. Response includes `reaction_counts` for every key on that event.
 

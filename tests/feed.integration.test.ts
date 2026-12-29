@@ -397,11 +397,13 @@ describe("feed events and reactions (integration)", () => {
 
   it("upsert reaction counts per key are correct", async () => {
     if (skip) return;
-    const owner = await claimTeen(`Feed Owner ${randomUUID().slice(0, 8)}`);
-    const r1 = await claimTeen(`Feed R1 ${randomUUID().slice(0, 8)}`);
-    const r2 = await claimTeen(`Feed R2 ${randomUUID().slice(0, 8)}`);
+    const tag = randomUUID().slice(0, 8);
+    const gameRef = await createFixtureGame(tag);
+    const owner = await claimTeen(`Feed Owner ${tag}`);
+    const r1 = await claimTeen(`Feed R1 ${tag}`);
+    const r2 = await claimTeen(`Feed R2 ${tag}`);
     const clientSetId = randomUUID();
-    await postSet(owner.device_token, owner.player_profile_id, clientSetId, 14);
+    await postSet(owner.device_token, owner.player_profile_id, clientSetId, 14, gameRef);
     const eventId = await feedEventIdForClientSet(clientSetId);
 
     const first = await app.inject({
@@ -432,11 +434,12 @@ describe("feed events and reactions (integration)", () => {
 
     const feedAgain = await app.inject({
       method: "GET",
-      url: `/v1/feed?game_id=${SEED_GAME}&limit=50`,
+      url: `/v1/feed?game_id=${gameRef}&limit=50`,
     });
     const items = (feedAgain.json() as { items: { id: string; reaction_counts: Record<string, number> }[] })
       .items;
     const item = items.find((row) => row.id === eventId);
+    expect(item).toBeTruthy();
     expect(item?.reaction_counts[TAUNT_A]).toBe(2);
     expectNoPrivateIdentityFields(secondKey.json());
   });
