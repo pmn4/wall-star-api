@@ -19,6 +19,16 @@ export function onboardingClaimRateLimit(): { max: number; timeWindow: string } 
   };
 }
 
+export function communityMutationRateLimit(): { max: number; timeWindow: string } {
+  return {
+    max: Number(
+      process.env.COMMUNITY_MUTATION_RATE_LIMIT_MAX ?? String(config.rateLimit.communityMutationMax),
+    ),
+    timeWindow:
+      process.env.COMMUNITY_MUTATION_RATE_LIMIT_WINDOW ?? config.rateLimit.communityMutationWindow,
+  };
+}
+
 function rateLimitsEnabledForRequest(): boolean {
   if (config.nodeEnv !== "test") {
     return true;

@@ -31,6 +31,9 @@ export const config = {
     /** POST /v1/onboarding/claim (per client IP). */
     onboardingClaimMax: Number(process.env.ONBOARDING_CLAIM_RATE_LIMIT_MAX ?? "30"),
     onboardingClaimWindow: process.env.ONBOARDING_CLAIM_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** POST /v1/communities/:id/join and /leave (per client IP). */
+    communityMutationMax: Number(process.env.COMMUNITY_MUTATION_RATE_LIMIT_MAX ?? "60"),
+    communityMutationWindow: process.env.COMMUNITY_MUTATION_RATE_LIMIT_WINDOW ?? "1 minute",
   },
   admin: {
     cookieName: "wallstar_admin_session",

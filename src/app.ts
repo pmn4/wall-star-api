@@ -7,6 +7,7 @@ import { registerIdempotency } from "./middleware/idempotency.js";
 import { registerPublicRateLimitPlugin } from "./middleware/publicRateLimit.js";
 import { registerBadgeRoutes } from "./routes/badges.js";
 import { registerBootstrapRoutes } from "./routes/bootstrap.js";
+import { registerCommunityRoutes } from "./routes/communities.js";
 import { registerGameRoutes } from "./routes/games.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { registerFeedRoutes } from "./routes/feed.js";
@@ -58,6 +59,7 @@ export async function buildApp() {
   await registerInviteRoutes(app);
   await registerSetRoutes(app);
   await registerBadgeRoutes(app);
+  await registerCommunityRoutes(app);
   await registerOnboardingRoutes(app);
   await registerParentRoutes(app);
   await registerFeedRoutes(app);

@@ -26,9 +26,10 @@ OpenAPI UI: `GET /docs` when the server is running.
 | POST | `/v1/parent/approvals/:requestId/deny` | Stub |
 | GET | `/v1/parent/settings` | Stub + **parent guard** |
 | PATCH | `/v1/parent/settings` | Stub |
-| GET | `/v1/communities` | Stub |
-| GET | `/v1/communities/:communityId` | Stub |
-| POST | `/v1/communities/:communityId/join` | Stub |
+| GET | `/v1/communities` | **Implemented** — public squad list; `visible_member_count` + `current_leader` use leaderboard privacy rules |
+| GET | `/v1/communities/:communityId` | **Implemented** — public detail + alias-only `members[]` |
+| POST | `/v1/communities/:communityId/join` | **Implemented** — device token; idempotent `200` |
+| POST | `/v1/communities/:communityId/leave` | **Implemented** — device token; idempotent `200` (`status`: `left` \| `not_a_member`) |
 | GET | `/v1/feed` | Stub |
 | POST | `/v1/feed/:eventId/reactions` | Stub |
 | GET | `/v1/badges` | Stub |
@@ -37,7 +38,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 ## Headers
 
 - `Idempotency-Key` — recorded on mutating routes (stub persistence in `idempotency_keys`).
-- `Authorization` — `POST /v1/sets` and `GET /v1/players/:playerId/badges` expect `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
+- `Authorization` — `POST /v1/sets`, squad join/leave, and `GET /v1/players/:playerId/badges` expect `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
 
 ## Errors
 
@@ -53,5 +54,6 @@ Per client IP via `@fastify/rate-limit` (defaults overridable by env):
 
 | Routes | Default limit | Env |
 |--------|----------------|-----|
-| `GET /v1/bootstrap`, `GET /v1/games/:gameId`, `GET /v1/games/:gameId/leaderboard` | 120 / 1 minute | `PUBLIC_READ_RATE_LIMIT_MAX`, `PUBLIC_READ_RATE_LIMIT_WINDOW` |
+| `GET /v1/bootstrap`, `GET /v1/games/:gameId`, `GET /v1/games/:gameId/leaderboard`, `GET /v1/communities`, `GET /v1/communities/:communityId` | 120 / 1 minute | `PUBLIC_READ_RATE_LIMIT_MAX`, `PUBLIC_READ_RATE_LIMIT_WINDOW` |
 | `POST /v1/onboarding/claim` | 30 / 1 minute | `ONBOARDING_CLAIM_RATE_LIMIT_MAX`, `ONBOARDING_CLAIM_RATE_LIMIT_WINDOW` |
+| `POST /v1/communities/:communityId/join`, `POST /v1/communities/:communityId/leave` | 60 / 1 minute | `COMMUNITY_MUTATION_RATE_LIMIT_MAX`, `COMMUNITY_MUTATION_RATE_LIMIT_WINDOW` |
