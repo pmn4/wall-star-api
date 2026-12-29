@@ -6,15 +6,20 @@ BASE_REF="${1:-origin/main}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-if ! git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
-  echo "prove-migration-upgrade: unknown git ref: $BASE_REF" >&2
+verify_base_ref() {
+  if git cat-file -e "${BASE_REF}^{commit}" 2>/dev/null; then
+    return 0
+  fi
+  echo "prove-migration-upgrade: base ref does not resolve to a commit: ${BASE_REF}" >&2
   exit 1
-fi
+}
 
-restore_migrations() {
-  if git rev-parse --verify HEAD >/dev/null 2>&1; then
-    git checkout HEAD -- migrations
-    git clean -fd -- migrations/
+verify_base_ref
+
+assert_clean_migrations_dir() {
+  if [ -n "$(git status --porcelain -- migrations)" ]; then
+    echo "prove-migration-upgrade: migrations/ has uncommitted or untracked changes; commit or stash them before running." >&2
+    exit 1
   fi
 }
 
@@ -48,30 +53,40 @@ assert_disposable_database() {
 }
 
 assert_disposable_database
+assert_clean_migrations_dir
 
 TMP="$(mktemp -d)"
+HEAD_SNAPSHOT="${TMP}/head-migrations"
+
+restore_migrations() {
+  if [ -d "$HEAD_SNAPSHOT" ]; then
+    rm -rf migrations
+    cp -a "$HEAD_SNAPSHOT" migrations
+  fi
+}
+
 trap 'restore_migrations; rm -rf "$TMP"' EXIT
 
-cp -a migrations "$TMP/head-migrations"
-mkdir -p "$TMP/base-migrations"
+cp -a migrations "$HEAD_SNAPSHOT"
+mkdir -p "${TMP}/base-migrations"
 
 while IFS= read -r path; do
   [[ -z "$path" ]] && continue
   name="$(basename "$path")"
-  git show "$BASE_REF:$path" >"$TMP/base-migrations/$name"
+  git show "$BASE_REF:$path" >"${TMP}/base-migrations/$name"
 done < <(git ls-tree --name-only "$BASE_REF" migrations/)
 
 rm -rf migrations
 mkdir migrations
-if compgen -G "$TMP/base-migrations/*" >/dev/null; then
-  cp "$TMP/base-migrations"/* migrations/
+if compgen -G "${TMP}/base-migrations/*" >/dev/null; then
+  cp "${TMP}/base-migrations"/* migrations/
 fi
 
 echo "prove-migration-upgrade: migrating fresh database to base ($BASE_REF)"
 npm run migrate
 
 rm -rf migrations
-cp -a "$TMP/head-migrations" migrations
+cp -a "$HEAD_SNAPSHOT" migrations
 
 echo "prove-migration-upgrade: applying PR migrations on same database"
 npm run migrate

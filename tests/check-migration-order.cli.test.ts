@@ -60,4 +60,12 @@ describe("check-migration-order CLI", () => {
     commitAll(dir, "head");
     expect(runCli(dir, baseSha)).toBe(1);
   });
+
+  it("exits non-zero when the base ref does not resolve to a commit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wallstar-mig-cli-"));
+    initGitRepo(dir);
+    writeMigration(dir, "1735067200000_on_base.cjs");
+    commitAll(dir, "base");
+    expect(runCli(dir, "000000000000000000000000000000000001")).toBe(1);
+  });
 });

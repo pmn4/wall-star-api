@@ -72,10 +72,19 @@ function migrationContentMap(ref: string, basenames: string[]): Map<string, stri
   return map;
 }
 
+function verifyGitCommitRef(ref: string): void {
+  try {
+    execFileSync("git", ["cat-file", "-e", `${ref}^{commit}`], { stdio: "pipe" });
+  } catch {
+    console.error(`check-migration-order: base ref does not resolve to a commit: ${ref}`);
+    process.exit(1);
+  }
+}
+
 function main(): void {
   const { base, noFail } = parseArgs(process.argv.slice(2));
 
-  execFileSync("git", ["rev-parse", "--verify", base], { stdio: "pipe" });
+  verifyGitCommitRef(base);
 
   const baseFiles = listMigrationFiles(base);
   const headFiles = listMigrationFiles("HEAD");

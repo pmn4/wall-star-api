@@ -60,6 +60,23 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: git fetch origin "$BASE_REF"
+      - name: Ensure migration comparison ref exists
+        if: steps.migration_base.outputs.ref != ''
+        env:
+          MIGRATION_BASE_REF: ${{ steps.migration_base.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if git cat-file -e "${MIGRATION_BASE_REF}^{commit}" 2>/dev/null; then
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "push" ]; then
+            git fetch origin "${MIGRATION_BASE_REF}" --depth=1 2>/dev/null || true
+          fi
+          if git cat-file -e "${MIGRATION_BASE_REF}^{commit}" 2>/dev/null; then
+            exit 0
+          fi
+          echo "Migration comparison ref ${MIGRATION_BASE_REF} is not available in this checkout." >&2
+          exit 1
       - name: Check migration timestamp order
         if: steps.migration_base.outputs.ref != ''
         env:
