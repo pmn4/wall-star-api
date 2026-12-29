@@ -11,7 +11,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/games/:gameId/leaderboard` | **Implemented** — public; published sets only; paginated |
 | POST | `/v1/games/:gameId/sessions` | Stub |
 | GET | `/v1/sessions/:sessionId` | Stub |
-| POST | `/v1/sets` | **Implemented** — device token auth; idempotent on `client_set_id` |
+| POST | `/v1/sets` | **Implemented** — device token auth; idempotent on `client_set_id`; `new_badges` on success |
 | GET | `/v1/sets/:setId` | Stub |
 | GET | `/v1/routines` | Stub |
 | GET | `/v1/routines/:routineId` | Stub |
@@ -32,12 +32,12 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/feed` | Stub |
 | POST | `/v1/feed/:eventId/reactions` | Stub |
 | GET | `/v1/badges` | Stub |
-| GET | `/v1/players/:playerId/badges` | Stub |
+| GET | `/v1/players/:playerId/badges` | **Implemented** — device token; own player only |
 
 ## Headers
 
 - `Idempotency-Key` — recorded on mutating routes (stub persistence in `idempotency_keys`).
-- `Authorization` — `POST /v1/sets` expects `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
+- `Authorization` — `POST /v1/sets` and `GET /v1/players/:playerId/badges` expect `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
 
 ## Errors
 
