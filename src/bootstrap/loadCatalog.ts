@@ -20,7 +20,7 @@ export type RoutineCatalogRow = {
 };
 
 export type GameLeaderRow = {
-  display_name: string;
+  leaderboard_display_name: string;
   rep_count: number;
 };
 

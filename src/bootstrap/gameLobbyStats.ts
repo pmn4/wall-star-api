@@ -6,7 +6,7 @@ import {
 } from "../games/leaderboardQuery.js";
 
 export type GameLobbyLeader = {
-  display_name: string;
+  leaderboard_display_name: string;
   rep_count: number;
 };
 
@@ -25,19 +25,25 @@ export async function loadLobbyStatsForGame(
     return { participant_count: 0, current_leader: null };
   }
 
-  const { entries } = await rankPublishedLeaderboard(pool, gameId, { limit: 1, offset: 0 });
-  const leader = entries[0];
-  if (!leader) {
+  try {
+    const { entries } = await rankPublishedLeaderboard(pool, gameId, { limit: 1, offset: 0 });
+    const leader = entries[0];
+    if (!leader) {
+      return { participant_count, current_leader: null };
+    }
+
+    return {
+      participant_count,
+      current_leader: {
+        leaderboard_display_name: leader.leaderboard_display_name,
+        rep_count: leader.best_total_reps,
+      },
+    };
+  } catch (error) {
+    // Alias allocation must not take down the whole bootstrap response.
+    console.warn({ err: error, gameId }, "bootstrap: leader resolution failed; omitting current_leader");
     return { participant_count, current_leader: null };
   }
-
-  return {
-    participant_count,
-    current_leader: {
-      display_name: leader.leaderboard_display_name,
-      rep_count: leader.best_total_reps,
-    },
-  };
 }
 
 /** Lobby stats for every published game (bootstrap catalog). */

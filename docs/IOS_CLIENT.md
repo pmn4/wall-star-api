@@ -84,8 +84,8 @@ Server maps `game_id` string to Postgres `games.client_game_id` or `slug` (seed:
 ## Bootstrap (optional catalog refresh)
 
 - **HTTP:** `GET /v1/bootstrap` (no `Authorization`)
-- Each `catalog.games[]` item includes `client_game_id`, `participant_count`, `current_leader` (`display_name`, `rep_count` or `null`), and nested `routine.phases`.
-- Leader `display_name` is `player_game_leaderboard_names.display_name` (stored alias). No claim name; players without an alias row are omitted from lobby stats.
+- Each `catalog.games[]` item includes `client_game_id`, `participant_count`, `current_leader` (`leaderboard_display_name`, `rep_count` or `null`), and nested `routine.phases`.
+- Leader `leaderboard_display_name` matches the leaderboard route: stored `player_game_leaderboard_names.display_name` when present, otherwise a server-generated alias on read. Never the onboarding claim name. Eligible players without a stored alias row are still counted in `participant_count`.
 - `participant_count` / `current_leader` use the same eligibility as `GET /v1/games/:gameId/leaderboard`: published sets, household `leaderboard_opt_in`, player `show_on_leaderboard`.
 
 ## Onboarding (MVP, not wired to UI yet)

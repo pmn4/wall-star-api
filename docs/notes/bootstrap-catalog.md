@@ -22,7 +22,7 @@ Counts and leader include a player only when **all** hold:
 1. ≥1 `set_records` row for the game with `published_to_leaderboard = true`
 2. `parent_settings.leaderboard_opt_in = true` for their household
 3. `player_game_privacy.show_on_leaderboard = true`
-4. Leader `display_name` comes from `player_game_leaderboard_names` when present; otherwise `ensureLeaderboardAlias` (same as the paginated leaderboard route — never claim `display_name`)
+4. Leader `leaderboard_display_name` comes from `player_game_leaderboard_names` when present; otherwise `ensureLeaderboardAlias` on read (same as the paginated leaderboard route — never claim `display_name`). If alias resolution fails for a game, `current_leader` is `null` but `participant_count` is still returned.
 
 Held / rejected / unpublished sets never qualify.
 
