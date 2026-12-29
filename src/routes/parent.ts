@@ -1,11 +1,22 @@
 import type { FastifyInstance } from "fastify";
 
-import { requireParentPrincipal } from "../../internal/privacy/parentRouteGuard.js";
+import {
+  parseApprovalRequestId,
+  requireParentPrincipal,
+} from "../../internal/privacy/parentRouteGuard.js";
+import { config } from "../config.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 
 export async function registerParentRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/parent/approvals/:requestId/approve", async (request, reply) => {
+    if (config.nodeEnv === "production") {
+      void reply
+        .status(501)
+        .send(errorBody(ApiErrorCode.notImplemented, "Parent approval not available in production"));
+      return;
+    }
+
     let principal;
     try {
       principal = await requireParentPrincipal(request, reply);
@@ -18,6 +29,12 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
     }
 
     const { requestId } = request.params as { requestId: string };
+    const approvalId = parseApprovalRequestId(requestId);
+    if (!approvalId) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "requestId must be a UUID"));
+      return;
+    }
+
     const pool = getPool();
     const client = await pool.connect();
     try {
@@ -32,7 +49,7 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
          FROM parent_approval_requests
          WHERE id = $1::uuid
          FOR UPDATE`,
-        [requestId],
+        [approvalId],
       );
       const row = pending.rows[0];
       if (!row) {
@@ -55,7 +72,7 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         `UPDATE parent_approval_requests
          SET status = 'approved', resolved_at = now()
          WHERE id = $1::uuid`,
-        [requestId],
+        [approvalId],
       );
 
       await client.query(

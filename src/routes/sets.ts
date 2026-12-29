@@ -61,7 +61,7 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
       void reply.status(400).send(errorBody(ApiErrorCode.validation, "client_player_id must be a UUID"));
       return;
     }
-    if (clientPlayerId !== principal.playerProfileId) {
+    if (clientPlayerId.toLowerCase() !== principal.playerProfileId.toLowerCase()) {
       void reply
         .status(403)
         .send(errorBody(ApiErrorCode.forbidden, "client_player_id must match the device token player"));
@@ -76,14 +76,25 @@ export async function registerSetRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const pool = getPool();
-      const existing = await pool.query<{ id: string; published_to_leaderboard: boolean }>(
-        `SELECT sr.id::text, sr.published_to_leaderboard
+      const existing = await pool.query<{
+        id: string;
+        published_to_leaderboard: boolean;
+        owner_player_id: string;
+      }>(
+        `SELECT sr.id::text, sr.published_to_leaderboard, gs.player_profile_id::text AS owner_player_id
          FROM set_records sr
+         JOIN game_sessions gs ON gs.id = sr.game_session_id
          WHERE sr.client_set_id = $1`,
         [clientSetId],
       );
       if (existing.rowCount && existing.rows[0]) {
         const row = existing.rows[0];
+        if (row.owner_player_id.toLowerCase() !== principal.playerProfileId.toLowerCase()) {
+          void reply
+            .status(409)
+            .send(errorBody(ApiErrorCode.conflict, "client_set_id belongs to another player"));
+          return;
+        }
         const status = await resolveSetUploadStatus(principal.playerProfileId, row.published_to_leaderboard);
         void reply.status(200).send({
           id: row.id,

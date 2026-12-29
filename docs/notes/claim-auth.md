@@ -24,7 +24,10 @@ Header: `Authorization: Bearer <device_token>` (value from claim).
 
 ## Parent approve (`POST /v1/parent/approvals/:requestId/approve`)
 
-Auth: `Authorization: Bearer parent:<parent_accounts.id>` (stub until Sign in with Apple).
+Auth: `Authorization: Bearer parent:<parent_accounts.id>` (stub until Sign in with Apple). **Disabled in production** (`501`) until real parent auth ships.
+
+- Unknown or forged `parent:` ids (e.g. the child’s `household_id`) → **401**.
+- Device token (`Bearer wst_…`) on parent routes → **403**.
 
 Parent must belong to the same `household_id` as the approval request (via `parent_accounts.household_id`).
 

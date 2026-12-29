@@ -1,15 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
-import { checkDatabase } from "../src/db.js";
-
-const dbReady = async (): Promise<boolean> => {
-  try {
-    return await checkDatabase();
-  } catch {
-    return false;
-  }
-};
+import { requireIntegrationDatabase } from "./integrationDb.js";
 
 describe("invite + set routes (integration)", () => {
   let skip = true;
@@ -17,7 +9,7 @@ describe("invite + set routes (integration)", () => {
 
   beforeAll(async () => {
     app = await buildApp();
-    skip = !(await dbReady());
+    skip = !(await requireIntegrationDatabase());
   });
 
   afterAll(async () => {

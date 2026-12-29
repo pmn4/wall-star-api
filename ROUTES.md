@@ -18,7 +18,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 | POST | `/v1/invites` | Stub |
 | GET | `/v1/invites/resolve/:code` | **Implemented** — public invite lookup |
 | POST | `/v1/invites/:id/retry` | **Implemented** — refresh failed invite |
-| POST | `/v1/onboarding/claim` | **Implemented** — MVP device claim |
+| POST | `/v1/onboarding/claim` | **Implemented** — household + player + device token |
 | POST | `/v1/households` | Stub |
 | GET | `/v1/households/me` | Stub |
 | GET | `/v1/parent/approvals` | Stub + **parent guard** |

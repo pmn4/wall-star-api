@@ -1,8 +1,10 @@
 import type { FastifyInstance } from "fastify";
 
+import { isUnder13AgeBand, normalizedAgeBandForResponse } from "../ageBand.js";
 import { mintDeviceToken, parseUuid } from "../auth/deviceToken.js";
 import { getPool } from "../db.js";
 import { ApiErrorCode, errorBody } from "../errors.js";
+import { isInviteUnavailable } from "../inviteEligibility.js";
 
 type ClaimBody = {
   device_install_id?: string;
@@ -13,15 +15,21 @@ type ClaimBody = {
 
 export async function registerOnboardingRoutes(app: FastifyInstance): Promise<void> {
   app.post("/v1/onboarding/claim", async (request, reply) => {
-    const body = request.body as ClaimBody;
+    const raw = request.body;
+    if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "Request body must be a JSON object"));
+      return;
+    }
+    const body = raw as ClaimBody;
     const displayName = body.display_name?.trim();
     if (!displayName) {
       void reply.status(400).send(errorBody(ApiErrorCode.validation, "display_name is required"));
       return;
     }
 
-    const isUnder13 = body.age_band === "under13" || body.age_band == null;
+    const isUnder13 = isUnder13AgeBand(body.age_band);
     const accountState = isUnder13 ? "pending_parent_approval" : "approved";
+    const responseAgeBand = normalizedAgeBandForResponse(body.age_band);
 
     const pool = getPool();
     const client = await pool.connect();
@@ -31,12 +39,24 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
       let householdId: string;
       const inviteCode = body.invite_code?.trim();
       if (inviteCode) {
-        const inviteRow = await client.query<{ household_id: string }>(
-          `SELECT household_id::text FROM invites WHERE UPPER(code) = UPPER($1) LIMIT 1`,
+        const inviteRow = await client.query<{
+          household_id: string;
+          expires_at: Date | null;
+          max_uses: number | null;
+          use_count: number;
+        }>(
+          `SELECT household_id::text, expires_at, max_uses, use_count
+           FROM invites WHERE UPPER(code) = UPPER($1) LIMIT 1`,
           [inviteCode],
         );
-        if (inviteRow.rowCount && inviteRow.rows[0]) {
-          householdId = inviteRow.rows[0].household_id;
+        const invite = inviteRow.rows[0];
+        if (invite) {
+          if (isInviteUnavailable(invite)) {
+            await client.query("ROLLBACK");
+            void reply.status(410).send(errorBody(ApiErrorCode.inviteExpired, "Invite is no longer available"));
+            return;
+          }
+          householdId = invite.household_id;
         } else {
           const created = await client.query<{ id: string }>(
             `INSERT INTO households DEFAULT VALUES RETURNING id::text`,
@@ -84,7 +104,7 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
           [
             householdId,
             playerId,
-            JSON.stringify({ display_name: displayName, age_band: body.age_band ?? "under13" }),
+            JSON.stringify({ display_name: displayName, age_band: responseAgeBand }),
           ],
         );
         approvalRequestId = approval.rows[0]?.id ?? null;
@@ -129,7 +149,7 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
         household_id: householdId,
         device_token: token,
         display_name: displayName,
-        age_band: body.age_band ?? "under13",
+        age_band: responseAgeBand,
         account_state: accountState,
         parent_approval_request_id: approvalRequestId,
       });
