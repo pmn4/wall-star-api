@@ -334,6 +334,7 @@ describe("communities (integration)", () => {
       },
     });
     expect(joinB.statusCode).toBe(200);
+    expect(joinB.headers["idempotency-replayed"]).toBeUndefined();
     expect((joinB.json() as { status: string }).status).toBe("member");
 
     const bMember = await pool.query<{ left_at: Date | null }>(
@@ -357,6 +358,7 @@ describe("communities (integration)", () => {
       },
     });
     expect(joinAgain.statusCode).toBe(200);
+    expect(joinAgain.headers["idempotency-replayed"]).toBeUndefined();
     expect((joinAgain.json() as { status: string }).status).toBe("member");
 
     const leaveReplay = await app.inject({
@@ -365,7 +367,15 @@ describe("communities (integration)", () => {
       headers: { authorization: `Bearer ${playerA.device_token}`, "idempotency-key": idemKey },
     });
     expect(leaveReplay.statusCode).toBe(200);
+    expect(leaveReplay.headers["idempotency-replayed"]).toBeUndefined();
     expect((leaveReplay.json() as { status: string }).status).toBe("left");
+
+    const cachedCommunityRows = await pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM idempotency_keys
+       WHERE route LIKE 'POST /v1/communities/%'`,
+    );
+    expect(Number(cachedCommunityRows.rows[0]?.count ?? "0")).toBe(0);
   });
 
   it("keeps leader and member fallback names consistent under probe-zero collision", async () => {
