@@ -42,10 +42,14 @@ describe("duration null cleanup script (integration)", () => {
 
     const pool = getPool();
     const gameId = (
-      await pool.query<{ id: string }>(`SELECT id::text AS id FROM games WHERE slug = 'game-team-wed' LIMIT 1`)
+      await pool.query<{ id: string }>(
+        `SELECT id::text AS id FROM games
+         WHERE client_game_id = 'game-team-wed' OR slug = 'game-team-wed'
+         LIMIT 1`,
+      )
     ).rows[0]?.id;
     if (!gameId) {
-      throw new Error("seed game game-team-wed missing");
+      throw new Error("seed game game-team-wed (client_game_id) missing");
     }
 
     householdId = randomUUID();
