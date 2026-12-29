@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main, "cursor/**"]
@@ -38,13 +41,19 @@ jobs:
       - run: npm run lint
       - name: Fetch PR base for migration checks
         if: github.event_name == 'pull_request'
-        run: git fetch origin "${{ github.base_ref }}"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch origin "$BASE_REF"
       - name: Check migration timestamp order
         if: github.event_name == 'pull_request'
-        run: npm run ci:check-migration-order -- --base "origin/${{ github.base_ref }}"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: npm run ci:check-migration-order -- --base "origin/${BASE_REF}"
       - name: Prove migration upgrade path
         if: github.event_name == 'pull_request'
-        run: bash scripts/ci/prove-migration-upgrade.sh "origin/${{ github.base_ref }}"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: bash scripts/ci/prove-migration-upgrade.sh "origin/${BASE_REF}"
       # Schema must exist before integration tests hit Postgres in CI.
       - run: npm run migrate
       - run: npm test
