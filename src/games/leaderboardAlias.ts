@@ -36,12 +36,52 @@ export function isAllowlistedGeneratedAlias(alias: string): boolean {
 }
 
 /** Stable in-memory alias when no generated row is served (legacy / missing row). */
-export function deriveEphemeralLeaderboardAlias(playerProfileId: string, gameId: string): string {
-  const digest = createHash("sha256").update(`${playerProfileId}:${gameId}`).digest();
+export function deriveEphemeralLeaderboardAlias(
+  playerProfileId: string,
+  gameId: string,
+  disambiguator = 0,
+): string {
+  const digest = createHash("sha256")
+    .update(`${playerProfileId}:${gameId}:${disambiguator}`)
+    .digest();
   const wordIdx = digest.readUInt32BE(0) % LEADERBOARD_ALIAS_WORDS.length;
   const suffix = 10 + (digest.readUInt32BE(4) % 9990);
   const word = LEADERBOARD_ALIAS_WORDS[wordIdx] ?? "Star";
   return `${word}${suffix}`;
+}
+
+type LeaderboardAliasRowInput = {
+  playerProfileId: string;
+  storedName: string | null | undefined;
+  source: LeaderboardAliasSource | string | null | undefined;
+};
+
+/** Ephemeral fallbacks are unique within one leaderboard response (same game). */
+export function resolveUniqueLeaderboardDisplayNames(
+  gameId: string,
+  rows: LeaderboardAliasRowInput[],
+): string[] {
+  const used = new Set<string>();
+  return rows.map((row) => {
+    if (
+      row.source === "generated" &&
+      row.storedName &&
+      isAllowlistedGeneratedAlias(row.storedName)
+    ) {
+      const name = row.storedName.trim();
+      used.add(name);
+      return name;
+    }
+
+    let attempt = 0;
+    let name = deriveEphemeralLeaderboardAlias(row.playerProfileId, gameId, attempt);
+    while (used.has(name) && attempt < 256) {
+      attempt += 1;
+      name = deriveEphemeralLeaderboardAlias(row.playerProfileId, gameId, attempt);
+    }
+    used.add(name);
+    return name;
+  });
 }
 
 function servedNameFromStorage(

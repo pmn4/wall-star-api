@@ -114,6 +114,59 @@ describe("public API rate limits (integration)", () => {
     }
   });
 
+  it("returns 429 on POST /v1/onboarding/claim at the default limit of 30/min", async () => {
+    if (skip) {
+      return;
+    }
+    const priorClaimMax = process.env.ONBOARDING_CLAIM_RATE_LIMIT_MAX;
+    const priorEnable = process.env.ENABLE_RATE_LIMITS_IN_TEST;
+    delete process.env.ONBOARDING_CLAIM_RATE_LIMIT_MAX;
+    process.env.ENABLE_RATE_LIMITS_IN_TEST = "1";
+    vi.resetModules();
+    const { buildApp: buildFresh } = await import("../src/app.js");
+    const defaultApp = await buildFresh();
+
+    try {
+      const clientIp = "203.0.113.91";
+      const payload = {
+        display_name: "Default Limit Claim",
+        age_band: "teen" as const,
+      };
+      for (let i = 0; i < 30; i++) {
+        const ok = await defaultApp.inject({
+          method: "POST",
+          url: "/v1/onboarding/claim",
+          remoteAddress: ROUTER_ADDRESS,
+          headers: { "x-forwarded-for": clientIp },
+          payload: { ...payload, device_install_id: randomUUID() },
+        });
+        expect(ok.statusCode).toBe(201);
+      }
+      const limited = await defaultApp.inject({
+        method: "POST",
+        url: "/v1/onboarding/claim",
+        remoteAddress: ROUTER_ADDRESS,
+        headers: { "x-forwarded-for": clientIp },
+        payload: { ...payload, device_install_id: randomUUID(), claim_secret: testClaimSecret() },
+      });
+      expect(limited.statusCode).toBe(429);
+      expect((limited.json() as { code: string }).code).toBe("rate_limited");
+    } finally {
+      await defaultApp.close();
+      if (priorClaimMax === undefined) {
+        delete process.env.ONBOARDING_CLAIM_RATE_LIMIT_MAX;
+      } else {
+        process.env.ONBOARDING_CLAIM_RATE_LIMIT_MAX = priorClaimMax;
+      }
+      if (priorEnable === undefined) {
+        delete process.env.ENABLE_RATE_LIMITS_IN_TEST;
+      } else {
+        process.env.ENABLE_RATE_LIMITS_IN_TEST = priorEnable;
+      }
+      vi.resetModules();
+    }
+  });
+
   it("does not reset bucket when a spoofed leftmost X-Forwarded-For entry is added", async () => {
     if (skip) {
       return;

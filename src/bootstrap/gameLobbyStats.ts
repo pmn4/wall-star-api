@@ -7,7 +7,8 @@ import {
   rankPublishedLeaderboard,
 } from "../games/leaderboardQuery.js";
 import {
-  clearLobbyStatsCache,
+  clearLobbyStatsCache as clearLobbyStatsCacheInner,
+  lobbyStatsCacheEpochForRead,
   readCachedLobbyStatsByGameId,
   writeCachedLobbyStatsByGameId,
 } from "./lobbyStatsCache.js";
@@ -22,7 +23,11 @@ export type GameLobbyStats = {
   current_leader: GameLobbyLeader | null;
 };
 
-export { clearLobbyStatsCache };
+/** Drop cached lobby stats and cancel any in-flight batch load (per-dyno). */
+export function clearLobbyStatsCache(): void {
+  clearLobbyStatsCacheInner();
+  lobbyStatsLoadInFlight = null;
+}
 
 /** Lobby stats for one game — same source of truth as GET /v1/games/:gameId/leaderboard. */
 export async function loadLobbyStatsForGame(
@@ -128,13 +133,42 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
   return map;
 }
 
+let lobbyStatsLoadInFlight: Promise<Map<string, GameLobbyStats>> | null = null;
+
+/** Integration tests only: pause batched load before writing cache (after SQL returns). */
+let lobbyCacheWriteHold: Promise<void> | null = null;
+let releaseLobbyCacheWriteHold: (() => void) | null = null;
+
+export function armLobbyCacheWriteHoldForTests(): void {
+  lobbyCacheWriteHold = new Promise<void>((resolve) => {
+    releaseLobbyCacheWriteHold = resolve;
+  });
+}
+
+export function releaseLobbyCacheWriteHoldForTests(): void {
+  releaseLobbyCacheWriteHold?.();
+  lobbyCacheWriteHold = null;
+  releaseLobbyCacheWriteHold = null;
+}
+
 /** Lobby stats for every published game (bootstrap catalog). Uses batched SQL + short TTL cache. */
 export async function loadLobbyStatsByGameId(pool: Pool): Promise<Map<string, GameLobbyStats>> {
   const cached = readCachedLobbyStatsByGameId();
   if (cached) {
     return cached;
   }
-  const fresh = await loadLobbyStatsByGameIdUncached(pool);
-  writeCachedLobbyStatsByGameId(fresh);
+
+  const epochAtStart = lobbyStatsCacheEpochForRead();
+  if (!lobbyStatsLoadInFlight) {
+    lobbyStatsLoadInFlight = loadLobbyStatsByGameIdUncached(pool).finally(() => {
+      lobbyStatsLoadInFlight = null;
+    });
+  }
+
+  const fresh = await lobbyStatsLoadInFlight;
+  if (lobbyCacheWriteHold) {
+    await lobbyCacheWriteHold;
+  }
+  writeCachedLobbyStatsByGameId(fresh, epochAtStart);
   return fresh;
 }

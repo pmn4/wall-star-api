@@ -18,8 +18,10 @@ import { registerV1Routes } from "./routes/v1.js";
 import { registerAdminRequestLog } from "./middleware/adminRequestLog.js";
 
 export async function buildApp() {
-  // Heroku: trust the immediate peer (router) so request.ip comes from X-Forwarded-For. Fastify v5
-  // no longer accepts trustProxy as a hop count number; verify request.ip on a review app before deploy.
+  // Heroku: trust exactly one proxy hop (the router). hop === 0 is the socket peer; hop === 1 is
+  // the client in X-Forwarded-For, which becomes request.ip. A numeric trustProxy count is only
+  // excluded from TypeScript types — at runtime Fastify ignores it and falls back to the socket
+  // address instead of parsing X-Forwarded-For.
   const app = Fastify({
     logger: true,
     trustProxy: (_address, hop) => hop === 0,

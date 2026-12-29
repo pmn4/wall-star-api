@@ -51,7 +51,9 @@ Aliases live in `player_game_leaderboard_names` per `(player_profile_id, game_id
 
 **Serving (read paths never write):** Responses use `player_game_leaderboard_names` only when `source = 'generated'` **and** `display_name` passes allowlist validation (word in `LEADERBOARD_ALIAS_WORDS`, suffix 10–9999). Otherwise the API serves a **stable ephemeral** allowlist-shaped alias derived in memory (`deriveEphemeralLeaderboardAlias`) — legacy/free-text rows (default `source = 'legacy'`) are left **byte-for-byte unchanged**. `POST /v1/sets` may insert a new `generated` row when none exists; it does **not** overwrite legacy rows.
 
-**Migration:** `1735066600000_player-game-leaderboard-name-source.cjs` adds `source` (`generated` | `legacy`, default `legacy`).
+**Migration:** `1735066600000_player-game-leaderboard-name-source.cjs` adds `source` (`generated` | `legacy`, default `legacy`). `1735066700000_leaderboard-alias-backfill-source.cjs` sets `source = generated` only for rows matching the **1735066300000** backfill shape (allowlisted word, suffix 100–9999) with a published leaderboard set — regex-shaped **manual** legacy rows whose word is **not** on the allowlist (e.g. `Emma2014`) stay `legacy`. Rows that look like server aliases but were inserted manually as `legacy` with an allowlisted word cannot be distinguished from the backfill and are also marked `generated` (they would be served the same as if stored generated).
+
+**Ephemeral collisions:** `deriveEphemeralLeaderboardAlias` is deterministic per `(player, game)`; `resolveUniqueLeaderboardDisplayNames` bumps a disambiguator so fallback names do not repeat within a single leaderboard response.
 
 **Future write routes:** aliases must remain server-generated, allowlist-validated, or parent-approved — not arbitrary free text from children.
 
@@ -63,6 +65,7 @@ Aliases live in `player_game_leaderboard_names` per `(player_profile_id, game_id
 
 - `1735066200000_player-game-leaderboard-names.cjs` — alias table
 - `1735066300000_leaderboard-alias-uniqueness-backfill.cjs` — unique `(game_id, display_name)`, backfill random aliases
+- `1735066700000_leaderboard-alias-backfill-source.cjs` — set `source = generated` on provable backfill rows
 
 ## Other gaps
 
