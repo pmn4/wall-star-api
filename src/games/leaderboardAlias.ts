@@ -56,31 +56,60 @@ type LeaderboardAliasRowInput = {
   source: LeaderboardAliasSource | string | null | undefined;
 };
 
+/** Stable fallback for one player; bumps disambiguator only against game-wide stored generated names. */
+export function resolveStableEphemeralLeaderboardAlias(
+  playerProfileId: string,
+  gameId: string,
+  gameStoredGenerated: ReadonlySet<string>,
+): string {
+  for (let attempt = 0; attempt < 256; attempt++) {
+    const name = deriveEphemeralLeaderboardAlias(playerProfileId, gameId, attempt);
+    if (!gameStoredGenerated.has(name)) {
+      return name;
+    }
+  }
+  throw new Error("Failed to derive stable ephemeral leaderboard alias");
+}
+
 /** Ephemeral fallbacks are unique within one leaderboard response (same game). */
 export function resolveUniqueLeaderboardDisplayNames(
   gameId: string,
   rows: LeaderboardAliasRowInput[],
+  gameStoredGenerated: ReadonlySet<string>,
 ): string[] {
-  const used = new Set<string>();
+  const usedInResponse = new Set<string>();
+
+  for (const row of rows) {
+    if (
+      row.source === "generated" &&
+      row.storedName &&
+      isAllowlistedGeneratedAlias(row.storedName)
+    ) {
+      usedInResponse.add(row.storedName.trim());
+    }
+  }
+
   return rows.map((row) => {
     if (
       row.source === "generated" &&
       row.storedName &&
       isAllowlistedGeneratedAlias(row.storedName)
     ) {
-      const name = row.storedName.trim();
-      used.add(name);
-      return name;
+      return row.storedName.trim();
     }
 
     let attempt = 0;
-    let name = deriveEphemeralLeaderboardAlias(row.playerProfileId, gameId, attempt);
-    while (used.has(name) && attempt < 256) {
-      attempt += 1;
-      name = deriveEphemeralLeaderboardAlias(row.playerProfileId, gameId, attempt);
+    for (; attempt < 256; attempt++) {
+      const candidate = deriveEphemeralLeaderboardAlias(row.playerProfileId, gameId, attempt);
+      if (gameStoredGenerated.has(candidate)) {
+        continue;
+      }
+      if (!usedInResponse.has(candidate)) {
+        usedInResponse.add(candidate);
+        return candidate;
+      }
     }
-    used.add(name);
-    return name;
+    throw new Error("Failed to derive unique ephemeral leaderboard alias for response");
   });
 }
 

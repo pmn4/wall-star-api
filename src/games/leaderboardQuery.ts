@@ -1,6 +1,9 @@
 import type { Pool } from "pg";
 
-import { resolveUniqueLeaderboardDisplayNames } from "./leaderboardAlias.js";
+import {
+  isAllowlistedGeneratedAlias,
+  resolveUniqueLeaderboardDisplayNames,
+} from "./leaderboardAlias.js";
 
 /** Shared published-set ranking with household/player opt-in filters. */
 
@@ -97,6 +100,18 @@ export async function rankPublishedLeaderboard(
     [gameId, limit, offset],
   );
 
+  const storedGenerated = await pool.query<{ display_name: string }>(
+    `SELECT display_name FROM player_game_leaderboard_names
+     WHERE game_id = $1::uuid AND source = 'generated'`,
+    [gameId],
+  );
+  const gameStoredGenerated = new Set<string>();
+  for (const row of storedGenerated.rows) {
+    if (isAllowlistedGeneratedAlias(row.display_name)) {
+      gameStoredGenerated.add(row.display_name.trim());
+    }
+  }
+
   const displayNames = resolveUniqueLeaderboardDisplayNames(
     gameId,
     rows.rows.map((row) => ({
@@ -104,6 +119,7 @@ export async function rankPublishedLeaderboard(
       storedName: row.stored_display_name,
       source: row.stored_source,
     })),
+    gameStoredGenerated,
   );
 
   const entries: RankedLeaderboardRow[] = rows.rows.map((row, index) => ({

@@ -608,15 +608,53 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     clearLobbyStatsCache();
   });
 
+  async function seedPublishedLeaderForGame(
+    gameClientRef: string,
+    tag: string,
+    reps: number,
+  ): Promise<void> {
+    const claim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: `Lobby Batch ${tag}`, age_band: "teen" },
+    });
+    expect(claim.statusCode).toBe(201);
+    const teen = claim.json() as { player_profile_id: string; device_token: string; household_id: string };
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+      [teen.household_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true) ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [teen.player_profile_id],
+    );
+    const setRes = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${teen.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: teen.player_profile_id,
+        game_id: gameClientRef,
+        total_reps: reps,
+        duration_seconds: 60,
+      },
+    });
+    expect(setRes.statusCode).toBe(201);
+  }
+
   async function countQueriesForLobbyLoad(extraPublishedGames: number): Promise<number> {
     const extraIds: string[] = [];
     for (let i = 0; i < extraPublishedGames; i++) {
-      const row = await pool.query<{ id: string }>(
+      const tag = `${fixtureTag()}-${i}`;
+      const row = await pool.query<{ id: string; slug: string }>(
         `INSERT INTO games (slug, title, published, client_game_id)
-         VALUES ($1, $2, true, $1) RETURNING id::text`,
-        [`lobby-batch-${fixtureTag()}-${i}`, `Batch ${i}`],
+         VALUES ($1, $2, true, $1) RETURNING id::text, slug`,
+        [`lobby-batch-${tag}`, `Batch ${i}`],
       );
       extraIds.push(row.rows[0]!.id);
+      await seedPublishedLeaderForGame(row.rows[0]!.slug, tag, uniqueReps(tag));
     }
 
     clearLobbyStatsCache();

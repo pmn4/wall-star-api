@@ -4,7 +4,12 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
-import { aliasRevealsPlayerId, ensureLeaderboardAlias } from "../src/games/leaderboardAlias.js";
+import {
+  aliasRevealsPlayerId,
+  deriveEphemeralLeaderboardAlias,
+  ensureLeaderboardAlias,
+  resolveStableEphemeralLeaderboardAlias,
+} from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
@@ -440,6 +445,87 @@ describe("games + leaderboard (integration)", () => {
       expect(res.statusCode).toBe(400);
       expect((res.json() as { code: string }).code).toBe("validation_error");
     }
+  });
+
+  it("does not serve the same display name for fallback and later stored generated alias on one page", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const leader = await claimTeen(app, pool, `Collision Leader ${randomUUID().slice(0, 6)}`);
+    const holder = await claimTeen(app, pool, `Collision Holder ${randomUUID().slice(0, 6)}`);
+    const collidingStored = deriveEphemeralLeaderboardAlias(leader.player_profile_id, gameId);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'generated')`,
+      [holder.player_profile_id, gameId, collidingStored],
+    );
+    const leaderReps = 90_000 + Math.floor(Math.random() * 1000);
+    const holderReps = 80_000 + Math.floor(Math.random() * 1000);
+    await postSet(app, leader.device_token, leader.player_profile_id, clientRef, leaderReps);
+    await postSet(app, holder.device_token, holder.player_profile_id, clientRef, holderReps);
+
+    const board = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=10`,
+    });
+    expect(board.statusCode).toBe(200);
+    const entries = (board.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] })
+      .entries;
+    const leaderEntry = entries.find((e) => e.best_total_reps === leaderReps);
+    const holderEntry = entries.find((e) => e.best_total_reps === holderReps);
+    expect(holderEntry?.leaderboard_display_name).toBe(collidingStored);
+    expect(leaderEntry?.leaderboard_display_name).not.toBe(collidingStored);
+    expect(leaderEntry?.leaderboard_display_name).toBe(
+      resolveStableEphemeralLeaderboardAlias(
+        leader.player_profile_id,
+        gameId,
+        new Set([collidingStored]),
+      ),
+    );
+    expect(new Set(entries.map((e) => e.leaderboard_display_name)).size).toBe(entries.length);
+  });
+
+  it("serves the same fallback alias for a player across paginated leaderboard pages", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const top = await claimTeen(app, pool, `Page Top ${randomUUID().slice(0, 6)}`);
+    const legacy = await claimTeen(app, pool, `Page Legacy ${randomUUID().slice(0, 6)}`);
+    const storedCollision = deriveEphemeralLeaderboardAlias(legacy.player_profile_id, gameId);
+    const blocker = await claimTeen(app, pool, `Page Blocker ${randomUUID().slice(0, 6)}`);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'generated')`,
+      [blocker.player_profile_id, gameId, storedCollision],
+    );
+    const topReps = 95_000 + Math.floor(Math.random() * 1000);
+    const legacyReps = 85_000 + Math.floor(Math.random() * 1000);
+    const blockerReps = 75_000 + Math.floor(Math.random() * 1000);
+    await postSet(app, top.device_token, top.player_profile_id, clientRef, topReps);
+    await postSet(app, legacy.device_token, legacy.player_profile_id, clientRef, legacyReps);
+    await postSet(app, blocker.device_token, blocker.player_profile_id, clientRef, blockerReps);
+
+    const full = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=10`,
+    });
+    const page = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=1&offset=1`,
+    });
+    const fromFull = (
+      full.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] }
+    ).entries.find((e) => e.best_total_reps === legacyReps)?.leaderboard_display_name;
+    const fromPage = (
+      page.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] }
+    ).entries[0]?.leaderboard_display_name;
+    expect(fromFull).toBeDefined();
+    expect(fromPage).toBe(fromFull);
+    expect(fromPage).toBe(
+      resolveStableEphemeralLeaderboardAlias(legacy.player_profile_id, gameId, new Set([storedCollision])),
+    );
   });
 
   it("server-generated alias is stable and does not embed player id", async () => {

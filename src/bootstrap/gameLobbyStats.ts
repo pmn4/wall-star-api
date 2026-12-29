@@ -140,12 +140,18 @@ let lobbyCacheWriteHold: Promise<void> | null = null;
 let releaseLobbyCacheWriteHold: (() => void) | null = null;
 
 export function armLobbyCacheWriteHoldForTests(): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
   lobbyCacheWriteHold = new Promise<void>((resolve) => {
     releaseLobbyCacheWriteHold = resolve;
   });
 }
 
 export function releaseLobbyCacheWriteHoldForTests(): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
   releaseLobbyCacheWriteHold?.();
   lobbyCacheWriteHold = null;
   releaseLobbyCacheWriteHold = null;
@@ -160,13 +166,17 @@ export async function loadLobbyStatsByGameId(pool: Pool): Promise<Map<string, Ga
 
   const epochAtStart = lobbyStatsCacheEpochForRead();
   if (!lobbyStatsLoadInFlight) {
-    lobbyStatsLoadInFlight = loadLobbyStatsByGameIdUncached(pool).finally(() => {
-      lobbyStatsLoadInFlight = null;
+    const loadPromise = loadLobbyStatsByGameIdUncached(pool);
+    lobbyStatsLoadInFlight = loadPromise;
+    void loadPromise.finally(() => {
+      if (lobbyStatsLoadInFlight === loadPromise) {
+        lobbyStatsLoadInFlight = null;
+      }
     });
   }
 
   const fresh = await lobbyStatsLoadInFlight;
-  if (lobbyCacheWriteHold) {
+  if (process.env.NODE_ENV === "test" && lobbyCacheWriteHold) {
     await lobbyCacheWriteHold;
   }
   writeCachedLobbyStatsByGameId(fresh, epochAtStart);
