@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { getPool } from "../src/db.js";
-import { STALE_RESERVATION_MS } from "../src/middleware/idempotency.js";
-import { registerIdempotency } from "../src/middleware/idempotency.js";
+import {
+  registerIdempotency,
+  setIdempotencyTestHooks,
+  STALE_RESERVATION_MS,
+} from "../src/middleware/idempotency.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const TEST_ROUTE = "POST /v1/test/idempotency/harness";
@@ -63,7 +66,12 @@ describe(
     await app.ready();
   });
 
+  afterEach(() => {
+    setIdempotencyTestHooks(undefined);
+  });
+
   afterAll(async () => {
+    setIdempotencyTestHooks(undefined);
     if (!skip) {
       await app.close();
     }
@@ -237,25 +245,35 @@ describe(
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    await pool.query(
-      `UPDATE idempotency_keys
-       SET response_status = 201,
-           response_body = $3::jsonb,
-           reserved_at = now() - interval '2 minutes'
-       WHERE principal_id = $1 AND idempotency_key = $2`,
-      [TEST_PRINCIPAL, key, JSON.stringify({ ok: "completed-while-waiting" })],
-    );
+    const completedBody = { ok: "completed-after-wait-timeout" };
+    setIdempotencyTestHooks({
+      waitForCompletedRow: async () => undefined,
+      afterAcquireFailsBeforeReload: async (ctx) => {
+        await ctx.pool.query(
+          `UPDATE idempotency_keys
+           SET response_status = 201,
+               response_body = $3::jsonb
+           WHERE principal_id = $1 AND idempotency_key = $2`,
+          [ctx.principalId, ctx.idempotencyKey, JSON.stringify(completedBody)],
+        );
+      },
+    });
 
     mode = "ok";
-    const waiter = await app.inject({
-      method: "POST",
-      url: "/v1/test/idempotency/harness",
-      headers: { "idempotency-key": key },
-      payload: { n: 5 },
-    });
-    expect(waiter.statusCode).toBe(201);
-    expect(waiter.headers["idempotency-replayed"]).toBe("true");
-    expect((waiter.json() as { ok: string }).ok).toBe("completed-while-waiting");
+    try {
+      const waiter = await app.inject({
+        method: "POST",
+        url: "/v1/test/idempotency/harness",
+        headers: { "idempotency-key": key },
+        payload: { n: 5 },
+      });
+
+      expect(waiter.statusCode).toBe(201);
+      expect(waiter.headers["idempotency-replayed"]).toBe("true");
+      expect((waiter.json() as { ok: string }).ok).toBe(completedBody.ok);
+    } finally {
+      setIdempotencyTestHooks(undefined);
+    }
 
     releaseHold?.();
     await inFlight;

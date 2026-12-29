@@ -254,33 +254,34 @@ describe("header idempotency cache (integration)", () => {
       expect(replay.headers["idempotency-replayed"]).toBeUndefined();
     });
 
-    it("replays when JSON keys are reordered but content matches", async () => {
+    it("replays the same reaction body with Idempotency-Replayed", async () => {
       if (skip) {
         return;
       }
-      const player = await claimTeen(app, "Test Feed Key Order");
+      const player = await claimTeen(app, "Test Feed Same Body Replay");
       await enablePublicFeedPlayer(player.player_profile_id, player.household_id);
       const eventId = await seedVisibleFeedEvent(player.player_profile_id);
       const key = idemKey();
+      const body = { reaction_key: TAUNT };
 
       const first = await app.inject({
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: TAUNT },
+        payload: body,
       });
       expect(first.statusCode).toBe(201);
       const createdId = (first.json() as { id: string }).id;
 
-      const reordered = await app.inject({
+      const replay = await app.inject({
         method: "POST",
         url: `/v1/feed/${eventId}/reactions`,
         headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
-        payload: { reaction_key: TAUNT },
+        payload: body,
       });
-      expect(reordered.statusCode).toBe(201);
-      expect(reordered.headers["idempotency-replayed"]).toBe("true");
-      expect((reordered.json() as { id: string }).id).toBe(createdId);
+      expect(replay.statusCode).toBe(201);
+      expect(replay.headers["idempotency-replayed"]).toBe("true");
+      expect((replay.json() as { id: string }).id).toBe(createdId);
     });
 
     it("runs the handler once under 8 concurrent first requests", async () => {

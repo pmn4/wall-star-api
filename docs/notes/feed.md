@@ -4,7 +4,7 @@
 
 - One `set_posted` row per posted set (`feed_events.set_record_id` unique).
 - Created when `POST /v1/sets` finishes with `publish_status: posted`, and when a parent approve publishes held sets.
-- Held and rejected sets never get a row. Replayed `client_set_id` uploads do not insert again.
+- Held and rejected sets never get a row. Replayed `client_set_id` uploads do not insert again; if the set row exists but the feed row is missing, replay backfills exactly one event via the same `ensureFeedEventForPostedSet` path.
 
 ## Reading `GET /v1/feed`
 
@@ -29,3 +29,18 @@ From `taunt_catalog` seed:
 | `taunt_nice_hands` | Nice hands! |
 | `taunt_wall_warrior` | Wall warrior! |
 | `taunt_keep_going` | Keep going! |
+
+## Migration `1735067500000` (rollback preflight)
+
+Up does **not** require an empty `feed_reactions` table. Down recreates the old unique index on `(feed_event_id, reactor_player_profile_id)` and will fail if one player has more than one reaction key on the same event.
+
+Before rolling back `1735067500000`, run read-only:
+
+```sql
+SELECT feed_event_id, reactor_player_profile_id, COUNT(*)::int AS row_count
+FROM feed_reactions
+GROUP BY feed_event_id, reactor_player_profile_id
+HAVING COUNT(*) > 1;
+```
+
+Proceed with `down` only when that query returns no rows. Duplicate groups mean rollback would fail closed (no data loss) until reactions are reconciled.
