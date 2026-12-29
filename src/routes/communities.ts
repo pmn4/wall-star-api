@@ -37,7 +37,7 @@ async function sendCommunityList(reply: FastifyReply): Promise<void> {
   void reply.send({ communities: items });
 }
 
-/** Squad routes: if you ain't a member, you can't leave — unless you already did, one life, no grief. ~Nas (probably) */
+/** Public list/detail plus device-authenticated join and leave for squad memberships. */
 export async function registerCommunityRoutes(app: FastifyInstance): Promise<void> {
   app.get("/v1/communities", { config: { rateLimit: publicReadRateLimit() } }, async (_request, reply) => {
     try {
