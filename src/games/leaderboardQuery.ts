@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 
-import { resolveLeaderboardDisplayName } from "./leaderboardAlias.js";
+import { resolveUniqueLeaderboardDisplayNames } from "./leaderboardAlias.js";
 
 /** Shared published-set ranking with household/player opt-in filters. */
 
@@ -97,21 +97,21 @@ export async function rankPublishedLeaderboard(
     [gameId, limit, offset],
   );
 
-  const entries: RankedLeaderboardRow[] = [];
-  for (const row of rows.rows) {
-    const leaderboard_display_name = resolveLeaderboardDisplayName(
-      row.player_profile_id,
-      gameId,
-      row.stored_display_name,
-      row.stored_source,
-    );
-    entries.push({
-      player_profile_id: row.player_profile_id,
-      rank: row.rank,
-      best_total_reps: row.best_total_reps,
-      leaderboard_display_name,
-    });
-  }
+  const displayNames = resolveUniqueLeaderboardDisplayNames(
+    gameId,
+    rows.rows.map((row) => ({
+      playerProfileId: row.player_profile_id,
+      storedName: row.stored_display_name,
+      source: row.stored_source,
+    })),
+  );
+
+  const entries: RankedLeaderboardRow[] = rows.rows.map((row, index) => ({
+    player_profile_id: row.player_profile_id,
+    rank: row.rank,
+    best_total_reps: row.best_total_reps,
+    leaderboard_display_name: displayNames[index]!,
+  }));
 
   return { entries, total };
 }

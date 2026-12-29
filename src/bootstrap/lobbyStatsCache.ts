@@ -11,6 +11,9 @@ type CacheEntry = {
 
 let lobbyStatsCache: CacheEntry | null = null;
 
+/** Bumped on invalidation so in-flight loads cannot repopulate stale cache. */
+let lobbyStatsCacheEpoch = 0;
+
 function cacheTtlMs(): number {
   const raw = process.env.BOOTSTRAP_LOBBY_CACHE_MS;
   if (raw === undefined || raw === "") {
@@ -21,6 +24,10 @@ function cacheTtlMs(): number {
     return DEFAULT_TTL_MS;
   }
   return parsed;
+}
+
+export function lobbyStatsCacheEpochForRead(): number {
+  return lobbyStatsCacheEpoch;
 }
 
 export function readCachedLobbyStatsByGameId(): Map<string, GameLobbyStats> | null {
@@ -34,9 +41,15 @@ export function readCachedLobbyStatsByGameId(): Map<string, GameLobbyStats> | nu
   return lobbyStatsCache.value;
 }
 
-export function writeCachedLobbyStatsByGameId(value: Map<string, GameLobbyStats>): void {
+export function writeCachedLobbyStatsByGameId(
+  value: Map<string, GameLobbyStats>,
+  epochAtLoadStart: number,
+): void {
   const ttl = cacheTtlMs();
   if (ttl === 0) {
+    return;
+  }
+  if (epochAtLoadStart !== lobbyStatsCacheEpoch) {
     return;
   }
   lobbyStatsCache = { expiresAt: Date.now() + ttl, value };
@@ -44,5 +57,6 @@ export function writeCachedLobbyStatsByGameId(value: Map<string, GameLobbyStats>
 
 /** Test helper — drop cached lobby stats between cases. */
 export function clearLobbyStatsCache(): void {
+  lobbyStatsCacheEpoch += 1;
   lobbyStatsCache = null;
 }

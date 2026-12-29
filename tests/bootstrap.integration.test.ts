@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { buildApp } from "../src/app.js";
 import { clearLobbyStatsCache, loadLobbyStatsByGameId, loadLobbyStatsForGame } from "../src/bootstrap/gameLobbyStats.js";
+import { readCachedLobbyStatsByGameId } from "../src/bootstrap/lobbyStatsCache.js";
 import { aliasRevealsPlayerId } from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import * as leaderboardQuery from "../src/games/leaderboardQuery.js";
@@ -601,12 +602,9 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     clearLobbyStatsCache();
   });
 
-  it("loadLobbyStatsByGameId query count does not scale linearly with published game count", async () => {
-    if (skip) {
-      return;
-    }
+  async function countQueriesForLobbyLoad(extraPublishedGames: number): Promise<number> {
     const extraIds: string[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < extraPublishedGames; i++) {
       const row = await pool.query<{ id: string }>(
         `INSERT INTO games (slug, title, published, client_game_id)
          VALUES ($1, $2, true, $1) RETURNING id::text`,
@@ -615,6 +613,7 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       extraIds.push(row.rows[0]!.id);
     }
 
+    clearLobbyStatsCache();
     let queryCalls = 0;
     const origQuery = pool.query.bind(pool);
     const spy = vi.spyOn(pool, "query").mockImplementation((...args: Parameters<typeof pool.query>) => {
@@ -628,8 +627,54 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     for (const id of extraIds) {
       await pool.query(`DELETE FROM games WHERE id = $1::uuid`, [id]);
     }
+    clearLobbyStatsCache();
+    return queryCalls;
+  }
 
-    // Two batched eligibility queries plus O(leaders) alias resolution — not ~3× game count.
-    expect(queryCalls).toBeLessThanOrEqual(12);
+  it("loadLobbyStatsByGameId query count does not scale linearly with published game count", async () => {
+    if (skip) {
+      return;
+    }
+    const baselineGames = 1;
+    const manyGames = 5;
+    const queriesFew = await countQueriesForLobbyLoad(baselineGames);
+    const queriesMany = await countQueriesForLobbyLoad(manyGames);
+    expect(queriesMany).toBe(queriesFew);
+  });
+
+  it("in-flight lobby stats load does not repopulate cache after invalidation", async () => {
+    if (skip) {
+      return;
+    }
+    const prevTtl = process.env.BOOTSTRAP_LOBBY_CACHE_MS;
+    process.env.BOOTSTRAP_LOBBY_CACHE_MS = "60000";
+    clearLobbyStatsCache();
+
+    const origQuery = pool.query.bind(pool);
+    let releaseBatchQuery: (() => void) | undefined;
+    const batchGate = new Promise<void>((resolve) => {
+      releaseBatchQuery = resolve;
+    });
+    const spy = vi.spyOn(pool, "query").mockImplementation((...args: Parameters<typeof pool.query>) => {
+      const text = typeof args[0] === "string" ? args[0] : "";
+      if (text.includes("DISTINCT ON (gs.game_id, gs.player_profile_id)")) {
+        return batchGate.then(() => origQuery(...args));
+      }
+      return origQuery(...args);
+    });
+
+    const inFlight = loadLobbyStatsByGameId(pool);
+    clearLobbyStatsCache();
+    releaseBatchQuery!();
+    await inFlight;
+
+    expect(readCachedLobbyStatsByGameId()).toBeNull();
+
+    await loadLobbyStatsByGameId(pool);
+    expect(readCachedLobbyStatsByGameId()).not.toBeNull();
+
+    spy.mockRestore();
+    process.env.BOOTSTRAP_LOBBY_CACHE_MS = prevTtl ?? "0";
+    clearLobbyStatsCache();
   });
 });

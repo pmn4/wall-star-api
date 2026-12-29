@@ -4,7 +4,11 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
-import { deriveEphemeralLeaderboardAlias, isAllowlistedGeneratedAlias } from "../src/games/leaderboardAlias.js";
+import {
+  deriveEphemeralLeaderboardAlias,
+  isAllowlistedGeneratedAlias,
+  resolveUniqueLeaderboardDisplayNames,
+} from "../src/games/leaderboardAlias.js";
 import { getPool } from "../src/db.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
@@ -108,6 +112,25 @@ describe("leaderboard alias provenance (integration)", () => {
 
     const afterReads = await snapshotAliasRow(pool, teen.player_profile_id, gameId);
     expect(afterReads).toEqual(before);
+  });
+
+  it("ephemeral leaderboard fallbacks are deterministic per player+game and unique in one response", () => {
+    const gameId = randomUUID();
+    const playerA = randomUUID();
+    const playerB = randomUUID();
+    const players = [playerA, playerB, ...Array.from({ length: 18 }, () => randomUUID())];
+    const rows = players.map((playerProfileId) => ({
+      playerProfileId,
+      storedName: null,
+      source: "legacy" as const,
+    }));
+    const firstPass = resolveUniqueLeaderboardDisplayNames(gameId, rows);
+    const secondPass = resolveUniqueLeaderboardDisplayNames(gameId, rows);
+    players.forEach((playerProfileId, index) => {
+      expect(firstPass[index]).toBe(deriveEphemeralLeaderboardAlias(playerProfileId, gameId));
+    });
+    expect(new Set(firstPass).size).toBe(players.length);
+    expect(secondPass).toEqual(firstPass);
   });
 
   it("regex-shaped legacy name Emma2014 is not served when source is legacy", async () => {

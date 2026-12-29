@@ -27,7 +27,7 @@ Counts and leader include a player only when **all** hold:
 ### Performance & rate limits
 
 - Lobby stats for all games are loaded with **batched SQL** (constant query count vs. game count) via `loadLobbyStatsByGameId`.
-- An in-process cache TTL defaults to **5 seconds** (`BOOTSTRAP_LOBBY_CACHE_MS`; set `0` to disable, e.g. in tests). **`clearLobbyStatsCache()`** runs after parent approval publishes sets. Player/household opt-out writes have no public PATCH route yet — until one exists, opt-out done outside the API can leave bootstrap stale up to the TTL (leaderboard route is uncached).
+- An in-process cache TTL defaults to **5 seconds** (`BOOTSTRAP_LOBBY_CACHE_MS`; set `0` to disable, e.g. in tests). **`clearLobbyStatsCache()`** runs after parent approval publishes sets on the **same dyno** that handled the request. Other dynos (and any in-flight load on this dyno) only pick up changes after TTL expiry or their next uncached read — expect up to one TTL window of stale lobby stats across the cluster. Player/household opt-out writes have no public PATCH route yet — until one exists, opt-out done outside the API can leave bootstrap stale up to the TTL (leaderboard route is uncached).
 - Anonymous `GET /v1/bootstrap`, `GET /v1/games/:gameId`, and `GET /v1/games/:gameId/leaderboard` share a per-IP rate limit (default **120 / minute**, env `PUBLIC_READ_RATE_LIMIT_MAX`). Excess → **429** `{ "code": "rate_limited", ... }`.
 
 Held / rejected / unpublished sets never qualify.
