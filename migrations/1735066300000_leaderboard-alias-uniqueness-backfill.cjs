@@ -18,7 +18,7 @@ exports.up = (pgm) => {
     SELECT
       pairs.player_profile_id,
       pairs.game_id,
-      ${wordArray}[1 + floor(random() * ${WORDS.length})::int]
+      (${wordArray})[1 + floor(random() * ${WORDS.length})::int]
         || (100 + floor(random() * 9000))::int
     FROM (
       SELECT DISTINCT gs.player_profile_id, gs.game_id
