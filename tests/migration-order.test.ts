@@ -49,6 +49,29 @@ describe("analyzeMigrationOrder", () => {
     expect(issues.some((i) => i.kind === "duplicate")).toBe(true);
   });
 
+  it("accepts 1735067300000 when base newest is 1735067200000", () => {
+    const baseWith720 = [
+      "1735065600000_initial-schema.cjs",
+      "1735067200000_example-on-main.cjs",
+    ];
+    const added = ["1735067300000_next-release.cjs"];
+    const head = [...baseWith720, ...added];
+    expect(analyzeMigrationOrder(baseWith720, added, head)).toEqual([]);
+  });
+
+  it("does not treat a migration as new when base already contains it", () => {
+    const shared = "1735067300000_next-release.cjs";
+    const baseAndHead = [
+      "1735065600000_initial-schema.cjs",
+      "1735067200000_example-on-main.cjs",
+      shared,
+    ];
+    const baseSet = new Set(baseAndHead);
+    const added = baseAndHead.filter((f) => !baseSet.has(f));
+    expect(added).toEqual([]);
+    expect(analyzeMigrationOrder(baseAndHead, added, baseAndHead)).toEqual([]);
+  });
+
   it("rejects duplicate timestamps among all head migrations", () => {
     const head = [
       ...ON_MAIN,
