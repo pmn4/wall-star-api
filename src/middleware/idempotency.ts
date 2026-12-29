@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 import { getPool } from "../db.js";
+import { canonicalJson } from "./canonicalJson.js";
 import "./idempotencyConfig.js";
 import { responsePayloadContainsSecrets } from "./idempotencySecrets.js";
 
@@ -26,8 +27,7 @@ function readIdempotencyHeader(request: FastifyRequest): string | null {
 }
 
 function hashRequestBody(body: unknown): string {
-  const serialized = body === undefined ? "" : JSON.stringify(body);
-  return createHash("sha256").update(serialized).digest("hex");
+  return createHash("sha256").update(canonicalJson(body)).digest("hex");
 }
 
 function parsePayload(payload: unknown): unknown {
@@ -62,14 +62,20 @@ function setRequestState(request: FastifyRequest, state: IdempotencyRequestState
 
 export async function registerIdempotency(app: FastifyInstance): Promise<void> {
   app.addHook("onRoute", (routeOptions) => {
-    if (routeOptions.config?.headerIdempotency) {
-      const method = routeOptions.method;
-      const methods = Array.isArray(method) ? method : [method];
-      const url = routeOptions.url ?? "";
-      for (const m of methods) {
-        if (typeof m === "string") {
-          allowlistedRouteKeys.add(routeKey(m.toUpperCase(), url));
-        }
+    const headerConfig = routeOptions.config?.headerIdempotency;
+    if (!headerConfig) {
+      return;
+    }
+    if (headerConfig.responseIsSecretFree !== true) {
+      const url = routeOptions.url ?? "(unknown)";
+      throw new Error(`Route ${url} must set headerIdempotency.responseIsSecretFree: true`);
+    }
+    const method = routeOptions.method;
+    const methods = Array.isArray(method) ? method : [method];
+    const url = routeOptions.url ?? "";
+    for (const m of methods) {
+      if (typeof m === "string") {
+        allowlistedRouteKeys.add(routeKey(m.toUpperCase(), url));
       }
     }
   });
@@ -171,8 +177,16 @@ export async function registerIdempotency(app: FastifyInstance): Promise<void> {
       return payload;
     }
 
+    const pool = getPool();
+    await pool.query(
+      `DELETE FROM idempotency_keys
+       WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3
+         AND expires_at IS NOT NULL AND expires_at <= now()`,
+      [state.principalId, state.route, state.idempotencyKey],
+    );
+
     const expiresAt = new Date(Date.now() + CACHE_TTL_MS);
-    await getPool().query(
+    await pool.query(
       `INSERT INTO idempotency_keys (
          principal_id, route, idempotency_key, body_hash,
          response_status, response_body, expires_at

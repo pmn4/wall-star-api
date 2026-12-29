@@ -7,7 +7,9 @@
 - **Cache key.** `(principal_id, HTTP method + route pattern, Idempotency-Key)`.
 - **Request body binding.** A SHA-256 hash of the JSON body is stored with each entry. Reusing the same key with a different body returns **422** `idempotency_conflict`.
 - **No secrets in cache.** Allowlisted routes must declare `responseIsSecretFree: true`. The server refuses to store or replay payloads that contain device tokens (`wst_…`), `claim_secret`, invite codes, or similar fields.
-- **TTL.** Entries expire after 24 hours; expired rows are deleted on demand and via `expires_at`.
+- **TTL.** Entries expire after 24 hours. Expired rows for a key are removed before a fresh store; other expired rows are deleted opportunistically on allowlisted lookups.
+- **Handler idempotency.** Concurrent first requests with the same key can all miss the cache and run the route handler in parallel. Allowlisted handlers must be safe to execute more than once (database uniqueness, upserts, etc.).
+- **Body hash.** SHA-256 of canonical JSON (sorted object keys at every depth), so key order in the request body does not matter.
 
 ## Routes that do not use header idempotency
 

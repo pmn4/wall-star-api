@@ -9,7 +9,11 @@ exports.up = (pgm) => {
     DELETE FROM idempotency_keys
     WHERE response_body->>'device_token' IS NOT NULL
        OR response_body->>'claim_secret' IS NOT NULL
+       OR response_body->>'invite_code' IS NOT NULL
        OR response_body #>> '{invite,code}' IS NOT NULL
+       OR jsonb_path_exists(response_body, '$.**.device_token')
+       OR jsonb_path_exists(response_body, '$.**.claim_secret')
+       OR jsonb_path_exists(response_body, '$.**.invite_code')
        OR (response_body::text ~ 'wst_[A-Za-z0-9_-]{10,}');
   `);
 };

@@ -33,11 +33,18 @@ exports.up = (pgm) => {
   pgm.createIndex("idempotency_keys", ["expires_at"]);
 };
 
+/**
+ * Best-effort down only. Scoped rows cannot map to the legacy single-column primary key when
+ * different principals reused the same Idempotency-Key, and legacy rows removed in up are gone.
+ */
 /** @param {import('node-pg-migrate').MigrationBuilder} pgm */
 exports.down = (pgm) => {
   pgm.dropIndex("idempotency_keys", ["expires_at"]);
   pgm.dropConstraint("idempotency_keys", "idempotency_keys_pkey");
-  pgm.addColumn("idempotency_keys", "key", { type: "text" });
+  pgm.sql(`DELETE FROM idempotency_keys`);
+  pgm.addColumns("idempotency_keys", {
+    key: { type: "text" },
+  });
   pgm.sql(`UPDATE idempotency_keys SET key = idempotency_key`);
   pgm.alterColumn("idempotency_keys", "key", { notNull: true });
   pgm.addConstraint("idempotency_keys", "idempotency_keys_pkey", { primaryKey: "key" });

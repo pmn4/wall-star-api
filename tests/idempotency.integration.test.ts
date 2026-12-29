@@ -210,6 +210,32 @@ describe("header idempotency cache (integration)", () => {
       expect(replay.headers["idempotency-replayed"]).toBeUndefined();
     });
 
+    it("treats JSON key order as equivalent for body hash", async () => {
+      if (skip) {
+        return;
+      }
+      const player = await claimTeen(app, "Test Feed Key Order");
+      const eventId = await seedFeedEvent(player.player_profile_id);
+      const key = idemKey();
+
+      const first = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: { reaction_key: "wave", extra: { b: 2, a: 1 } },
+      });
+      expect(first.statusCode).toBe(201);
+
+      const replay = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: { extra: { a: 1, b: 2 }, reaction_key: "wave" },
+      });
+      expect(replay.statusCode).toBe(201);
+      expect(replay.headers["idempotency-replayed"]).toBe("true");
+    });
+
     it("returns 422 when the same key is reused with a different body", async () => {
       if (skip) {
         return;

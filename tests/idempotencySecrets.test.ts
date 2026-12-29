@@ -8,6 +8,7 @@ describe("responsePayloadContainsSecrets", () => {
     expect(responsePayloadContainsSecrets({ claim_secret: "secret" })).toBe(true);
     expect(responsePayloadContainsSecrets({ invite: { code: "WOLVES26" } })).toBe(true);
     expect(responsePayloadContainsSecrets({ ok: true, id: "abc" })).toBe(false);
+    expect(responsePayloadContainsSecrets({ code: "validation_error", message: "bad" })).toBe(false);
   });
 
   it("flags serialized wst_ bearer patterns", () => {

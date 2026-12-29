@@ -1,12 +1,7 @@
 /** Matches device bearer tokens in serialized JSON (defense in depth for cache storage). */
 const WST_TOKEN_IN_JSON = /wst_[A-Za-z0-9_-]{10,}/;
 
-const SECRET_FIELD_NAMES = new Set([
-  "device_token",
-  "claim_secret",
-  "invite_code",
-  "code",
-]);
+const SECRET_FIELD_NAMES = new Set(["device_token", "claim_secret", "invite_code"]);
 
 /**
  * Returns true when a response must not be stored in the header idempotency cache.
