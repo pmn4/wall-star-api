@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
-import { aliasRevealsPlayerId } from "../src/games/leaderboardAlias.js";
+import { aliasRevealsPlayerId, ensureLeaderboardAlias } from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
@@ -113,6 +113,8 @@ describe("games + leaderboard (integration)", () => {
     const body = res.json() as { game: Record<string, unknown> };
     expect(body.game.id).toBe(SEED_GAME_UUID);
     expect(body.game.slug).toBe("beat-the-clock-60");
+    expect(body.game.title).toBe("Beat the Clock (60s)");
+    expect(Array.isArray(body.game.badges)).toBe(true);
   });
 
   it("GET /v1/games/:gameId returns 404 for unknown game", async () => {
@@ -124,6 +126,7 @@ describe("games + leaderboard (integration)", () => {
       url: `/v1/games/${randomUUID()}`,
     });
     expect(res.statusCode).toBe(404);
+    expect((res.json() as { code: string }).code).toBe("not_found");
   });
 
   it("held set is absent until parent approval publishes it", async () => {
@@ -158,14 +161,17 @@ describe("games + leaderboard (integration)", () => {
         total_reps: markerReps,
       },
     });
+    expect(setRes.statusCode).toBe(201);
     expect((setRes.json() as { status: string }).status).toBe("held_for_parent");
 
     const before = await app.inject({
       method: "GET",
       url: `/v1/games/${clientRef}/leaderboard?limit=100`,
     });
+    expect(before.statusCode).toBe(200);
     const beforeBody = before.json() as { entries: { best_total_reps: number }[] };
     expect(beforeBody.entries.some((e) => e.best_total_reps === markerReps)).toBe(false);
+    expectNoPrivateIdentityFields(beforeBody);
 
     const parentId = randomUUID();
     await pool.query(
@@ -173,16 +179,18 @@ describe("games + leaderboard (integration)", () => {
        VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
       [parentId, kid.household_id],
     );
-    await app.inject({
+    const approve = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
       headers: { authorization: `Bearer parent:${parentId}` },
     });
+    expect(approve.statusCode).toBe(200);
 
     const after = await app.inject({
       method: "GET",
       url: `/v1/games/${clientRef}/leaderboard?limit=100`,
     });
+    expect(after.statusCode).toBe(200);
     const afterBody = after.json() as { entries: { best_total_reps: number; leaderboard_display_name: string }[] };
     const row = afterBody.entries.find((e) => e.best_total_reps === markerReps);
     expect(row).toBeDefined();
@@ -341,16 +349,22 @@ describe("games + leaderboard (integration)", () => {
       [randomUUID(), sessionA, randomUUID(), earlier, sessionB, later, tieReps],
     );
 
+    const aliasEarlier = await ensureLeaderboardAlias(pool, playerA, gameId);
+    const aliasLater = await ensureLeaderboardAlias(pool, playerB, gameId);
+
     const res = await app.inject({
       method: "GET",
       url: `/v1/games/${clientRef}/leaderboard?limit=100`,
     });
+    expect(res.statusCode).toBe(200);
     const body = res.json() as {
-      entries: { rank: number; best_total_reps: number }[];
+      entries: { rank: number; best_total_reps: number; leaderboard_display_name: string }[];
     };
     const tied = body.entries.filter((e) => e.best_total_reps === tieReps);
     expect(tied).toHaveLength(2);
     expect(tied[0]?.rank).toBeLessThan(tied[1]?.rank ?? 0);
+    expect(tied[0]?.leaderboard_display_name).toBe(aliasEarlier);
+    expect(tied[1]?.leaderboard_display_name).toBe(aliasLater);
     expectNoPrivateIdentityFields(body);
   });
 
@@ -430,6 +444,7 @@ describe("games + leaderboard (integration)", () => {
         url: `/v1/games/${SEED_GAME_CLIENT_ID}/leaderboard?${qs}`,
       });
       expect(res.statusCode).toBe(400);
+      expect((res.json() as { code: string }).code).toBe("validation_error");
     }
   });
 
