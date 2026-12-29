@@ -63,6 +63,21 @@ async function claimTeen(
   return body;
 }
 
+async function loadGameStoredGeneratedNames(pool: Pool, gameId: string): Promise<Set<string>> {
+  const result = await pool.query<{ display_name: string }>(
+    `SELECT display_name FROM player_game_leaderboard_names
+     WHERE game_id = $1::uuid AND source = 'generated'`,
+    [gameId],
+  );
+  const names = new Set<string>();
+  for (const row of result.rows) {
+    if (GENERATED_LEADERBOARD_ALIAS_PATTERN.test(row.display_name.trim())) {
+      names.add(row.display_name.trim());
+    }
+  }
+  return names;
+}
+
 async function postSet(
   app: Awaited<ReturnType<typeof buildApp>>,
   token: string,
@@ -454,6 +469,11 @@ describe("games + leaderboard (integration)", () => {
     const { id: gameId, clientRef } = await createPublishedTestGame(pool);
     const leader = await claimTeen(app, pool, `Collision Leader ${randomUUID().slice(0, 6)}`);
     const holder = await claimTeen(app, pool, `Collision Holder ${randomUUID().slice(0, 6)}`);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [leader.player_profile_id, gameId, `Legacy leader ${gameId.slice(0, 8)}`],
+    );
     const collidingStored = deriveEphemeralLeaderboardAlias(leader.player_profile_id, gameId);
     await pool.query(
       `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
@@ -474,14 +494,11 @@ describe("games + leaderboard (integration)", () => {
       .entries;
     const leaderEntry = entries.find((e) => e.best_total_reps === leaderReps);
     const holderEntry = entries.find((e) => e.best_total_reps === holderReps);
+    const gameStoredGenerated = await loadGameStoredGeneratedNames(pool, gameId);
     expect(holderEntry?.leaderboard_display_name).toBe(collidingStored);
     expect(leaderEntry?.leaderboard_display_name).not.toBe(collidingStored);
     expect(leaderEntry?.leaderboard_display_name).toBe(
-      resolveStableEphemeralLeaderboardAlias(
-        leader.player_profile_id,
-        gameId,
-        new Set([collidingStored]),
-      ),
+      resolveStableEphemeralLeaderboardAlias(leader.player_profile_id, gameId, gameStoredGenerated),
     );
     expect(new Set(entries.map((e) => e.leaderboard_display_name)).size).toBe(entries.length);
   });
@@ -493,6 +510,11 @@ describe("games + leaderboard (integration)", () => {
     const { id: gameId, clientRef } = await createPublishedTestGame(pool);
     const top = await claimTeen(app, pool, `Page Top ${randomUUID().slice(0, 6)}`);
     const legacy = await claimTeen(app, pool, `Page Legacy ${randomUUID().slice(0, 6)}`);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [legacy.player_profile_id, gameId, `Legacy pager ${gameId.slice(0, 8)}`],
+    );
     const storedCollision = deriveEphemeralLeaderboardAlias(legacy.player_profile_id, gameId);
     const blocker = await claimTeen(app, pool, `Page Blocker ${randomUUID().slice(0, 6)}`);
     await pool.query(
@@ -523,8 +545,9 @@ describe("games + leaderboard (integration)", () => {
     ).entries[0]?.leaderboard_display_name;
     expect(fromFull).toBeDefined();
     expect(fromPage).toBe(fromFull);
+    const gameStoredGenerated = await loadGameStoredGeneratedNames(pool, gameId);
     expect(fromPage).toBe(
-      resolveStableEphemeralLeaderboardAlias(legacy.player_profile_id, gameId, new Set([storedCollision])),
+      resolveStableEphemeralLeaderboardAlias(legacy.player_profile_id, gameId, gameStoredGenerated),
     );
   });
 
