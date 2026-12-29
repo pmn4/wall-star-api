@@ -609,7 +609,7 @@ export function setDetailPage(): string {
       '<dt>Player</dt><dd>' + item.playerDisplayName + '</dd>' +
       '<dt>Game</dt><dd>' + item.gameTitle + '</dd>' +
       '<dt>Reps</dt><dd>' + item.repCount + '</dd>' +
-      '<dt>Duration</dt><dd>' + item.durationSeconds + 's</dd>' +
+      '<dt>Duration</dt><dd>' + (item.durationSeconds == null ? '—' : item.durationSeconds + 's') + '</dd>' +
       '<dt>Uploaded</dt><dd>' + item.uploadedAt + '</dd>' +
       '<dt>Client set ID</dt><dd class="mono">' + item.clientSetId + '</dd>' +
       '</dl></div>'`,
