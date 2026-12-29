@@ -1,6 +1,11 @@
 import type { Pool } from "pg";
 
-import { resolveUniqueLeaderboardDisplayNames } from "./leaderboardAlias.js";
+import {
+  isServedAsStoredGeneratedAlias,
+  resolveFallbackDisplayNameMapForGame,
+  resolveUniqueLeaderboardDisplayNames,
+  type LeaderboardAliasRowInput,
+} from "./leaderboardAlias.js";
 
 /** Shared published-set ranking with household/player opt-in filters. */
 
@@ -45,6 +50,30 @@ export type RankedLeaderboardRow = {
   best_total_reps: number;
   leaderboard_display_name: string;
 };
+
+export async function listFallbackPlayerIdsForGame(pool: Pool, gameId: string): Promise<string[]> {
+  const res = await pool.query<{
+    player_profile_id: string;
+    stored_display_name: string | null;
+    stored_source: string | null;
+  }>(
+    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_SQL})
+     SELECT pb.player_profile_id::text, pgl.display_name AS stored_display_name, pgl.source AS stored_source
+     FROM player_best pb
+     LEFT JOIN player_game_leaderboard_names pgl
+       ON pgl.player_profile_id = pb.player_profile_id AND pgl.game_id = $1::uuid`,
+    [gameId],
+  );
+  return res.rows
+    .filter((row) =>
+      !isServedAsStoredGeneratedAlias({
+        playerProfileId: row.player_profile_id,
+        storedName: row.stored_display_name,
+        source: row.stored_source,
+      }),
+    )
+    .map((row) => row.player_profile_id);
+}
 
 export async function countLeaderboardParticipants(pool: Pool, gameId: string): Promise<number> {
   const result = await pool.query<{ total: string }>(
@@ -97,14 +126,18 @@ export async function rankPublishedLeaderboard(
     [gameId, limit, offset],
   );
 
-  const displayNames = resolveUniqueLeaderboardDisplayNames(
-    gameId,
-    rows.rows.map((row) => ({
-      playerProfileId: row.player_profile_id,
-      storedName: row.stored_display_name,
-      source: row.stored_source,
-    })),
-  );
+  const rowInputs: LeaderboardAliasRowInput[] = rows.rows.map((row) => ({
+    playerProfileId: row.player_profile_id,
+    storedName: row.stored_display_name,
+    source: row.stored_source,
+  }));
+
+  const pageNeedsFallback = rowInputs.some((row) => !isServedAsStoredGeneratedAlias(row));
+  const fallbackDisplayNameByPlayerId = pageNeedsFallback
+    ? await resolveFallbackDisplayNameMapForGame(pool, gameId, await listFallbackPlayerIdsForGame(pool, gameId))
+    : new Map<string, string>();
+
+  const displayNames = resolveUniqueLeaderboardDisplayNames(rowInputs, fallbackDisplayNameByPlayerId);
 
   const entries: RankedLeaderboardRow[] = rows.rows.map((row, index) => ({
     player_profile_id: row.player_profile_id,

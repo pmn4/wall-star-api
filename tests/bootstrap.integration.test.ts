@@ -5,14 +5,18 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { buildApp } from "../src/app.js";
 import {
+  armLeaderFallbackFailureForTests,
+  armLobbyBatchLoadFailureForTests,
   armLobbyCacheWriteHoldForTests,
+  clearLeaderFallbackFailureForTests,
+  clearLobbyBatchLoadFailureForTests,
   clearLobbyStatsCache,
   loadLobbyStatsByGameId,
   loadLobbyStatsForGame,
   releaseLobbyCacheWriteHoldForTests,
 } from "../src/bootstrap/gameLobbyStats.js";
 import { readCachedLobbyStatsByGameId } from "../src/bootstrap/lobbyStatsCache.js";
-import { aliasRevealsPlayerId } from "../src/games/leaderboardAlias.js";
+import { aliasRevealsPlayerId, deriveEphemeralLeaderboardAlias } from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import * as leaderboardQuery from "../src/games/leaderboardQuery.js";
 import { getPool } from "../src/db.js";
@@ -608,15 +612,53 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     clearLobbyStatsCache();
   });
 
+  async function seedPublishedLeaderForGame(
+    gameClientRef: string,
+    tag: string,
+    reps: number,
+  ): Promise<void> {
+    const claim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: `Lobby Batch ${tag}`, age_band: "teen" },
+    });
+    expect(claim.statusCode).toBe(201);
+    const teen = claim.json() as { player_profile_id: string; device_token: string; household_id: string };
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+      [teen.household_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true) ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [teen.player_profile_id],
+    );
+    const setRes = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${teen.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: teen.player_profile_id,
+        game_id: gameClientRef,
+        total_reps: reps,
+        duration_seconds: 60,
+      },
+    });
+    expect(setRes.statusCode).toBe(201);
+  }
+
   async function countQueriesForLobbyLoad(extraPublishedGames: number): Promise<number> {
     const extraIds: string[] = [];
     for (let i = 0; i < extraPublishedGames; i++) {
-      const row = await pool.query<{ id: string }>(
+      const tag = `${fixtureTag()}-${i}`;
+      const row = await pool.query<{ id: string; slug: string }>(
         `INSERT INTO games (slug, title, published, client_game_id)
-         VALUES ($1, $2, true, $1) RETURNING id::text`,
-        [`lobby-batch-${fixtureTag()}-${i}`, `Batch ${i}`],
+         VALUES ($1, $2, true, $1) RETURNING id::text, slug`,
+        [`lobby-batch-${tag}`, `Batch ${i}`],
       );
       extraIds.push(row.rows[0]!.id);
+      await seedPublishedLeaderForGame(row.rows[0]!.slug, tag, uniqueReps(tag));
     }
 
     clearLobbyStatsCache();
@@ -646,6 +688,185 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     const queriesFew = await countQueriesForLobbyLoad(baselineGames);
     const queriesMany = await countQueriesForLobbyLoad(manyGames);
     expect(queriesMany).toBe(queriesFew);
+  });
+
+  it("returns 200 when fallback resolution fails for one game and omits that leader", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const teen = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: `Fallback fail ${fixtureTag()}`, age_band: "teen" },
+    });
+    const body = teen.json() as { player_profile_id: string; device_token: string; household_id: string };
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+      [body.household_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true) ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [body.player_profile_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [body.player_profile_id, gameId, `Legacy fail ${fixtureTag()}`],
+    );
+    const reps = uniqueReps(`${fixtureTag()}-legacy-lead`);
+    const setRes = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${body.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: body.player_profile_id,
+        game_id: clientRef,
+        total_reps: reps,
+        duration_seconds: 60,
+      },
+    });
+    expect(setRes.statusCode).toBe(201);
+    try {
+      clearLobbyStatsCache();
+      armLeaderFallbackFailureForTests(gameId);
+      const boot = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+      expect(boot.statusCode).toBe(200);
+      const game = (
+        boot.json() as { catalog: { games: BootstrapGame[] } }
+      ).catalog.games.find((g) => g.client_game_id === clientRef);
+      expect(game?.current_leader).toBeNull();
+    } finally {
+      clearLeaderFallbackFailureForTests(gameId);
+      clearLobbyStatsCache();
+    }
+  });
+
+  it("returns 503 when lobby batch load fails without an unhandled rejection, then recovers", async () => {
+    if (skip) {
+      return;
+    }
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      clearLobbyStatsCache();
+      armLobbyBatchLoadFailureForTests();
+      const failed = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+      expect(failed.statusCode).toBe(503);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(rejections).toHaveLength(0);
+
+      clearLobbyBatchLoadFailureForTests();
+      clearLobbyStatsCache();
+      const ok = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+      expect(ok.statusCode).toBe(200);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      clearLobbyBatchLoadFailureForTests();
+      clearLobbyStatsCache();
+    }
+  });
+
+  it("bootstrap current_leader matches leaderboard display name when fallback collides with stored alias", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const leader = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: `Bootstrap parity ${fixtureTag()}`, age_band: "teen" },
+    });
+    expect(leader.statusCode).toBe(201);
+    const teen = leader.json() as { player_profile_id: string; device_token: string; household_id: string };
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+      [teen.household_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true) ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [teen.player_profile_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [teen.player_profile_id, gameId, `Legacy bootstrap ${fixtureTag()}`],
+    );
+    const holder = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: `Holder ${fixtureTag()}`, age_band: "teen" },
+    });
+    const holderBody = holder.json() as { player_profile_id: string; device_token: string; household_id: string };
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+      [holderBody.household_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true) ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [holderBody.player_profile_id],
+    );
+    const collidingStored = deriveEphemeralLeaderboardAlias(teen.player_profile_id, gameId);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'generated')`,
+      [holderBody.player_profile_id, gameId, collidingStored],
+    );
+    const leaderReps = uniqueReps(`${fixtureTag()}-lead`);
+    const holderReps = leaderReps - 1;
+    const postLeader = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${teen.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: teen.player_profile_id,
+        game_id: clientRef,
+        total_reps: leaderReps,
+        duration_seconds: 60,
+      },
+    });
+    expect(postLeader.statusCode).toBe(201);
+    const postHolder = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${holderBody.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: holderBody.player_profile_id,
+        game_id: clientRef,
+        total_reps: holderReps,
+        duration_seconds: 60,
+      },
+    });
+    expect(postHolder.statusCode).toBe(201);
+
+    clearLobbyStatsCache();
+    const boot = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+    expect(boot.statusCode).toBe(200);
+    const game = (
+      boot.json() as { catalog: { games: BootstrapGame[] } }
+    ).catalog.games.find((g) => g.client_game_id === clientRef);
+    const board = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=5`,
+    });
+    const entries = (
+      board.json() as { entries: { best_total_reps: number; leaderboard_display_name: string }[] }
+    ).entries;
+    expect(game?.current_leader?.rep_count).toBe(leaderReps);
+    expect(entries[0]?.best_total_reps).toBe(leaderReps);
+    expect(game?.current_leader?.leaderboard_display_name).toBe(entries[0]?.leaderboard_display_name);
+    expect(game?.current_leader?.leaderboard_display_name).not.toBe(collidingStored);
   });
 
   it("in-flight lobby stats load does not repopulate cache after invalidation", async () => {

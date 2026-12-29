@@ -1,4 +1,4 @@
-/* Mark server backfill aliases as generated — migration 1735066300000 inserted allowlist-shaped names before `source` existed; 1735066600000 labeled every row legacy. ~Nas (probably): "Prove the word, flip what you heard." */
+/* Set source=generated on provable rows from migration 1735066300000 backfill. */
 
 exports.shorthands = undefined;
 

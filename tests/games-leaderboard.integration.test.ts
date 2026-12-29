@@ -3,8 +3,16 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { clearLobbyStatsCache } from "../src/bootstrap/gameLobbyStats.js";
 import { buildApp } from "../src/app.js";
-import { aliasRevealsPlayerId, ensureLeaderboardAlias } from "../src/games/leaderboardAlias.js";
+import {
+  aliasRevealsPlayerId,
+  armTestProbeZeroCollisionForGame,
+  buildFallbackDisplayNameMapForGame,
+  clearTestProbeZeroCollisionForGame,
+  deriveEphemeralLeaderboardAlias,
+  ensureLeaderboardAlias,
+} from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
@@ -56,6 +64,34 @@ async function claimTeen(
   const body = res.json() as { player_profile_id: string; device_token: string; household_id: string };
   await enableLeaderboardForPlayer(pool, body.player_profile_id, body.household_id);
   return body;
+}
+
+async function loadGameStoredGeneratedNames(pool: Pool, gameId: string): Promise<Set<string>> {
+  const result = await pool.query<{ display_name: string }>(
+    `SELECT display_name FROM player_game_leaderboard_names
+     WHERE game_id = $1::uuid AND source = 'generated'`,
+    [gameId],
+  );
+  const names = new Set<string>();
+  for (const row of result.rows) {
+    if (GENERATED_LEADERBOARD_ALIAS_PATTERN.test(row.display_name.trim())) {
+      names.add(row.display_name.trim());
+    }
+  }
+  return names;
+}
+
+function independentExpectedFallbackName(
+  gameId: string,
+  playerId: string,
+  allFallbackPlayerIds: string[],
+  storedGenerated: ReadonlySet<string>,
+): string {
+  const name = buildFallbackDisplayNameMapForGame(gameId, allFallbackPlayerIds, storedGenerated).get(playerId);
+  if (!name) {
+    throw new Error("expected fallback name missing from independent map");
+  }
+  return name;
 }
 
 async function postSet(
@@ -439,6 +475,235 @@ describe("games + leaderboard (integration)", () => {
       });
       expect(res.statusCode).toBe(400);
       expect((res.json() as { code: string }).code).toBe("validation_error");
+    }
+  });
+
+  it("does not serve the same display name for fallback and later stored generated alias on one page", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const leader = await claimTeen(app, pool, `Collision Leader ${randomUUID().slice(0, 6)}`);
+    const holder = await claimTeen(app, pool, `Collision Holder ${randomUUID().slice(0, 6)}`);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [leader.player_profile_id, gameId, `Legacy leader ${gameId.slice(0, 8)}`],
+    );
+    const collidingStored = deriveEphemeralLeaderboardAlias(leader.player_profile_id, gameId);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'generated')`,
+      [holder.player_profile_id, gameId, collidingStored],
+    );
+    const leaderReps = 90_000 + Math.floor(Math.random() * 1000);
+    const holderReps = 80_000 + Math.floor(Math.random() * 1000);
+    await postSet(app, leader.device_token, leader.player_profile_id, clientRef, leaderReps);
+    await postSet(app, holder.device_token, holder.player_profile_id, clientRef, holderReps);
+
+    const board = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=10`,
+    });
+    expect(board.statusCode).toBe(200);
+    const entries = (board.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] })
+      .entries;
+    const leaderEntry = entries.find((e) => e.best_total_reps === leaderReps);
+    const holderEntry = entries.find((e) => e.best_total_reps === holderReps);
+    const gameStoredGenerated = await loadGameStoredGeneratedNames(pool, gameId);
+    const fallbackPlayerIds = [leader.player_profile_id, holder.player_profile_id];
+    const expectedLeaderName = independentExpectedFallbackName(
+      gameId,
+      leader.player_profile_id,
+      fallbackPlayerIds,
+      gameStoredGenerated,
+    );
+    expect(holderEntry?.leaderboard_display_name).toBe(collidingStored);
+    expect(leaderEntry?.leaderboard_display_name).not.toBe(collidingStored);
+    expect(leaderEntry?.leaderboard_display_name).toBe(expectedLeaderName);
+    expect(new Set(entries.map((e) => e.leaderboard_display_name)).size).toBe(entries.length);
+  });
+
+  it("serves the same fallback alias for a player across paginated leaderboard pages", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const top = await claimTeen(app, pool, `Page Top ${randomUUID().slice(0, 6)}`);
+    const legacy = await claimTeen(app, pool, `Page Legacy ${randomUUID().slice(0, 6)}`);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [legacy.player_profile_id, gameId, `Legacy pager ${gameId.slice(0, 8)}`],
+    );
+    const storedCollision = deriveEphemeralLeaderboardAlias(legacy.player_profile_id, gameId);
+    const blocker = await claimTeen(app, pool, `Page Blocker ${randomUUID().slice(0, 6)}`);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'generated')`,
+      [blocker.player_profile_id, gameId, storedCollision],
+    );
+    const topReps = 95_000 + Math.floor(Math.random() * 1000);
+    const legacyReps = 85_000 + Math.floor(Math.random() * 1000);
+    const blockerReps = 75_000 + Math.floor(Math.random() * 1000);
+    await postSet(app, top.device_token, top.player_profile_id, clientRef, topReps);
+    await postSet(app, legacy.device_token, legacy.player_profile_id, clientRef, legacyReps);
+    await postSet(app, blocker.device_token, blocker.player_profile_id, clientRef, blockerReps);
+
+    const full = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=10`,
+    });
+    const page = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=1&offset=1`,
+    });
+    const fromFull = (
+      full.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] }
+    ).entries.find((e) => e.best_total_reps === legacyReps)?.leaderboard_display_name;
+    const fromPage = (
+      page.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] }
+    ).entries[0]?.leaderboard_display_name;
+    expect(fromFull).toBeDefined();
+    expect(fromPage).toBe(fromFull);
+    const gameStoredGenerated = await loadGameStoredGeneratedNames(pool, gameId);
+    const fallbackPlayerIds = [top.player_profile_id, legacy.player_profile_id, blocker.player_profile_id];
+    expect(fromPage).toBe(
+      independentExpectedFallbackName(gameId, legacy.player_profile_id, fallbackPlayerIds, gameStoredGenerated),
+    );
+  });
+
+  it("serves unique fallback after two consecutive stored candidate collisions across views", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const leader = await claimTeen(app, pool, `Double Block ${randomUUID().slice(0, 6)}`);
+    const blocker0 = await claimTeen(app, pool, `Block0 ${randomUUID().slice(0, 6)}`);
+    const blocker1 = await claimTeen(app, pool, `Block1 ${randomUUID().slice(0, 6)}`);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [leader.player_profile_id, gameId, `Legacy double ${gameId.slice(0, 8)}`],
+    );
+    const stored0 = deriveEphemeralLeaderboardAlias(leader.player_profile_id, gameId, 0);
+    const stored1 = deriveEphemeralLeaderboardAlias(leader.player_profile_id, gameId, 1);
+    const expectedLeader = deriveEphemeralLeaderboardAlias(leader.player_profile_id, gameId, 2);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'generated'), ($4::uuid, $2::uuid, $5, 'generated')`,
+      [blocker0.player_profile_id, gameId, stored0, blocker1.player_profile_id, stored1],
+    );
+    const leaderReps = 96_000;
+    const b0Reps = 94_000;
+    const b1Reps = 92_000;
+    await postSet(app, leader.device_token, leader.player_profile_id, clientRef, leaderReps);
+    await postSet(app, blocker0.device_token, blocker0.player_profile_id, clientRef, b0Reps);
+    await postSet(app, blocker1.device_token, blocker1.player_profile_id, clientRef, b1Reps);
+
+    const gameStoredGenerated = await loadGameStoredGeneratedNames(pool, gameId);
+    const fallbackPlayerIds = [
+      leader.player_profile_id,
+      blocker0.player_profile_id,
+      blocker1.player_profile_id,
+    ];
+    expect(
+      independentExpectedFallbackName(gameId, leader.player_profile_id, fallbackPlayerIds, gameStoredGenerated),
+    ).toBe(expectedLeader);
+
+    const full = await app.inject({ method: "GET", url: `/v1/games/${clientRef}/leaderboard?limit=10` });
+    expect(full.statusCode).toBe(200);
+    const fullEntries = (full.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] })
+      .entries;
+    const leaderFromFull = fullEntries.find((e) => e.best_total_reps === leaderReps)?.leaderboard_display_name;
+    expect(leaderFromFull).toBe(expectedLeader);
+    expect(new Set(fullEntries.map((e) => e.leaderboard_display_name)).size).toBe(fullEntries.length);
+
+    const page = await app.inject({
+      method: "GET",
+      url: `/v1/games/${clientRef}/leaderboard?limit=1&offset=0`,
+    });
+    expect(page.statusCode).toBe(200);
+    expect(
+      (page.json() as { entries: { leaderboard_display_name: string }[] }).entries[0]?.leaderboard_display_name,
+    ).toBe(expectedLeader);
+
+    clearLobbyStatsCache();
+    const boot = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+    expect(boot.statusCode).toBe(200);
+    const game = (
+      boot.json() as { catalog: { games: { client_game_id: string; current_leader: { leaderboard_display_name: string } | null }[] } }
+    ).catalog.games.find((g) => g.client_game_id === clientRef);
+    expect(game?.current_leader?.leaderboard_display_name).toBe(expectedLeader);
+  });
+
+  it("keeps distinct fallback names when two fallback players share a first candidate", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const shared = "Bolt1234";
+    armTestProbeZeroCollisionForGame(gameId, shared);
+    const teenA = await claimTeen(app, pool, `First ${randomUUID().slice(0, 6)}`);
+    const teenB = await claimTeen(app, pool, `Second ${randomUUID().slice(0, 6)}`);
+    const [lowerId, higherId] = [teenA.player_profile_id, teenB.player_profile_id].sort();
+    const expectedLower = shared;
+    const expectedHigher = deriveEphemeralLeaderboardAlias(higherId, gameId, 1);
+
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy'), ($4::uuid, $2::uuid, $5, 'legacy')`,
+      [teenA.player_profile_id, gameId, "legacy-a", teenB.player_profile_id, "legacy-b"],
+    );
+
+    const leaderReps = 97_000;
+    const secondReps = leaderReps - 1;
+    const leader =
+      teenA.player_profile_id === lowerId
+        ? { token: teenA.device_token, id: teenA.player_profile_id }
+        : { token: teenB.device_token, id: teenB.player_profile_id };
+    const runner =
+      teenA.player_profile_id === higherId
+        ? { token: teenA.device_token, id: teenA.player_profile_id }
+        : { token: teenB.device_token, id: teenB.player_profile_id };
+    try {
+      await postSet(app, leader.token, leader.id, clientRef, leaderReps);
+      await postSet(app, runner.token, runner.id, clientRef, secondReps);
+
+      const gameStoredGenerated = await loadGameStoredGeneratedNames(pool, gameId);
+      const fallbackPlayerIds = [teenA.player_profile_id, teenB.player_profile_id];
+      expect(independentExpectedFallbackName(gameId, lowerId, fallbackPlayerIds, gameStoredGenerated)).toBe(
+        expectedLower,
+      );
+      expect(independentExpectedFallbackName(gameId, higherId, fallbackPlayerIds, gameStoredGenerated)).toBe(
+        expectedHigher,
+      );
+
+      const full = await app.inject({ method: "GET", url: `/v1/games/${clientRef}/leaderboard?limit=10` });
+      expect(full.statusCode).toBe(200);
+      const fullEntries = (full.json() as { entries: { leaderboard_display_name: string; best_total_reps: number }[] })
+        .entries;
+      expect(fullEntries.find((e) => e.best_total_reps === leaderReps)?.leaderboard_display_name).toBe(expectedLower);
+      expect(fullEntries.find((e) => e.best_total_reps === secondReps)?.leaderboard_display_name).toBe(expectedHigher);
+      expect(new Set(fullEntries.map((e) => e.leaderboard_display_name)).size).toBe(fullEntries.length);
+
+      const page = await app.inject({ method: "GET", url: `/v1/games/${clientRef}/leaderboard?limit=1&offset=1` });
+      expect(page.statusCode).toBe(200);
+      expect(
+        (page.json() as { entries: { leaderboard_display_name: string }[] }).entries[0]?.leaderboard_display_name,
+      ).toBe(expectedHigher);
+
+      clearLobbyStatsCache();
+      const boot = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+      expect(boot.statusCode).toBe(200);
+      const game = (
+        boot.json() as {
+          catalog: { games: { client_game_id: string; current_leader: { leaderboard_display_name: string } | null }[] };
+        }
+      ).catalog.games.find((g) => g.client_game_id === clientRef);
+      expect(game?.current_leader?.leaderboard_display_name).toBe(expectedLower);
+    } finally {
+      clearTestProbeZeroCollisionForGame(gameId);
     }
   });
 

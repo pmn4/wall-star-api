@@ -1,6 +1,10 @@
 import type { Pool } from "pg";
 
-import { resolveLeaderboardDisplayName } from "../games/leaderboardAlias.js";
+import {
+  buildFallbackDisplayNameMapForGame,
+  fetchAllStoredGeneratedNamesForGames,
+  isServedAsStoredGeneratedAlias,
+} from "../games/leaderboardAlias.js";
 import {
   ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL,
   countLeaderboardParticipants,
@@ -60,7 +64,51 @@ export async function loadLobbyStatsForGame(
   }
 }
 
+async function loadFallbackPlayerIdsByGameId(
+  pool: Pool,
+  gameIds: string[],
+): Promise<Map<string, string[]>> {
+  if (gameIds.length === 0) {
+    return new Map();
+  }
+  const res = await pool.query<{
+    game_id: string;
+    player_profile_id: string;
+    stored_display_name: string | null;
+    stored_source: string | null;
+  }>(
+    `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL})
+     SELECT pb.game_id::text, pb.player_profile_id::text,
+            pgl.display_name AS stored_display_name, pgl.source AS stored_source
+     FROM player_best pb
+     LEFT JOIN player_game_leaderboard_names pgl
+       ON pgl.player_profile_id = pb.player_profile_id AND pgl.game_id = pb.game_id
+     WHERE pb.game_id = ANY($1::uuid[])`,
+    [gameIds],
+  );
+  const byGame = new Map<string, string[]>();
+  for (const row of res.rows) {
+    if (
+      isServedAsStoredGeneratedAlias({
+        playerProfileId: row.player_profile_id,
+        storedName: row.stored_display_name,
+        source: row.stored_source,
+      })
+    ) {
+      continue;
+    }
+    const list = byGame.get(row.game_id) ?? [];
+    list.push(row.player_profile_id);
+    byGame.set(row.game_id, list);
+  }
+  return byGame;
+}
+
 async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, GameLobbyStats>> {
+  if (process.env.NODE_ENV === "test" && simulateLobbyBatchLoadFailureForTests) {
+    throw new Error("simulated lobby batch load failure");
+  }
+
   const counts = await pool.query<{ game_id: string; participant_count: number }>(
     `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL})
      SELECT game_id::text, COUNT(*)::int AS participant_count
@@ -105,15 +153,65 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
     });
   }
 
+  const fallbackLeaderGameIds = [
+    ...new Set(
+      leaders.rows
+        .filter((row) =>
+          !isServedAsStoredGeneratedAlias({
+            playerProfileId: row.player_profile_id,
+            storedName: row.stored_display_name,
+            source: row.stored_source,
+          }),
+        )
+        .map((row) => row.game_id),
+    ),
+  ];
+  const fallbackNameMapByGameId = new Map<string, Map<string, string>>();
+  if (fallbackLeaderGameIds.length > 0) {
+    const fallbackPlayerIdsByGameId = await loadFallbackPlayerIdsByGameId(pool, fallbackLeaderGameIds);
+    const storedByGame = await fetchAllStoredGeneratedNamesForGames(pool, [...fallbackPlayerIdsByGameId.keys()]);
+    for (const [gameId, playerIds] of fallbackPlayerIdsByGameId) {
+      try {
+        if (simulateLeaderFallbackFailureForGameIds.has(gameId)) {
+          throw new Error("simulated leader fallback resolution failure");
+        }
+        fallbackNameMapByGameId.set(
+          gameId,
+          buildFallbackDisplayNameMapForGame(
+            gameId,
+            playerIds,
+            storedByGame.get(gameId) ?? new Set(),
+          ),
+        );
+      } catch (error) {
+        console.warn(
+          { err: error, gameId },
+          "bootstrap: leader fallback resolution failed; omitting current_leader",
+        );
+      }
+    }
+  }
+
   for (const row of leaders.rows) {
     const prior = map.get(row.game_id) ?? { participant_count: 0, current_leader: null };
     try {
-      const leaderboard_display_name = resolveLeaderboardDisplayName(
-        row.player_profile_id,
-        row.game_id,
-        row.stored_display_name,
-        row.stored_source,
-      );
+      let leaderboard_display_name: string;
+      if (
+        isServedAsStoredGeneratedAlias({
+          playerProfileId: row.player_profile_id,
+          storedName: row.stored_display_name,
+          source: row.stored_source,
+        })
+      ) {
+        leaderboard_display_name = row.stored_display_name!.trim();
+      } else {
+        const perGame = fallbackNameMapByGameId.get(row.game_id);
+        const name = perGame?.get(row.player_profile_id);
+        if (!name) {
+          throw new Error("missing fallback leaderboard alias for game leader");
+        }
+        leaderboard_display_name = name;
+      }
       map.set(row.game_id, {
         participant_count: prior.participant_count,
         current_leader: {
@@ -138,17 +236,57 @@ let lobbyStatsLoadInFlight: Promise<Map<string, GameLobbyStats>> | null = null;
 /** Integration tests only: pause batched load before writing cache (after SQL returns). */
 let lobbyCacheWriteHold: Promise<void> | null = null;
 let releaseLobbyCacheWriteHold: (() => void) | null = null;
+let simulateLobbyBatchLoadFailureForTests = false;
+let simulateLeaderFallbackFailureForGameIds = new Set<string>();
+
+export function armLeaderFallbackFailureForTests(gameId: string): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  simulateLeaderFallbackFailureForGameIds.add(gameId);
+}
+
+export function clearLeaderFallbackFailureForTests(gameId?: string): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  if (gameId) {
+    simulateLeaderFallbackFailureForGameIds.delete(gameId);
+    return;
+  }
+  simulateLeaderFallbackFailureForGameIds = new Set();
+}
 
 export function armLobbyCacheWriteHoldForTests(): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
   lobbyCacheWriteHold = new Promise<void>((resolve) => {
     releaseLobbyCacheWriteHold = resolve;
   });
 }
 
 export function releaseLobbyCacheWriteHoldForTests(): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
   releaseLobbyCacheWriteHold?.();
   lobbyCacheWriteHold = null;
   releaseLobbyCacheWriteHold = null;
+}
+
+export function armLobbyBatchLoadFailureForTests(): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  simulateLobbyBatchLoadFailureForTests = true;
+}
+
+export function clearLobbyBatchLoadFailureForTests(): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  simulateLobbyBatchLoadFailureForTests = false;
 }
 
 /** Lobby stats for every published game (bootstrap catalog). Uses batched SQL + short TTL cache. */
@@ -160,13 +298,19 @@ export async function loadLobbyStatsByGameId(pool: Pool): Promise<Map<string, Ga
 
   const epochAtStart = lobbyStatsCacheEpochForRead();
   if (!lobbyStatsLoadInFlight) {
-    lobbyStatsLoadInFlight = loadLobbyStatsByGameIdUncached(pool).finally(() => {
-      lobbyStatsLoadInFlight = null;
-    });
+    const loadPromise = loadLobbyStatsByGameIdUncached(pool);
+    lobbyStatsLoadInFlight = loadPromise;
+    void loadPromise
+      .finally(() => {
+        if (lobbyStatsLoadInFlight === loadPromise) {
+          lobbyStatsLoadInFlight = null;
+        }
+      })
+      .catch(() => undefined);
   }
 
   const fresh = await lobbyStatsLoadInFlight;
-  if (lobbyCacheWriteHold) {
+  if (process.env.NODE_ENV === "test" && lobbyCacheWriteHold) {
     await lobbyCacheWriteHold;
   }
   writeCachedLobbyStatsByGameId(fresh, epochAtStart);
