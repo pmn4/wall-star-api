@@ -208,6 +208,26 @@ describe("player badges (integration)", () => {
     expect(ids).toContain("badge_rep_25");
   });
 
+  async function approveKidHeldSets(kid: {
+    device_token: string;
+    player_profile_id: string;
+    household_id: string;
+    parent_approval_request_id: string;
+  }) {
+    const pool = getPool();
+    const parentId = randomUUID();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name)
+       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
+      [parentId, kid.household_id],
+    );
+    await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer parent:${parentId}` },
+    });
+  }
+
   it("parent approve publishes multiple held sets and still awards badge_first_set once", async () => {
     if (skip) {
       return;
@@ -230,19 +250,9 @@ describe("player badges (integration)", () => {
       expect((res.json() as { new_badges: unknown[] }).new_badges).toEqual([]);
     }
 
-    const pool = getPool();
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, kid.household_id],
-    );
-    await app.inject({
-      method: "POST",
-      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
-      headers: { authorization: `Bearer parent:${parentId}` },
-    });
+    await approveKidHeldSets(kid);
 
+    const pool = getPool();
     const listRes = await app.inject({
       method: "GET",
       url: `/v1/players/${kid.player_profile_id}/badges`,
@@ -260,42 +270,69 @@ describe("player badges (integration)", () => {
     expect(count.rows[0]?.c).toBe(1);
   });
 
-  it("parallel first posts award badge_first_set exactly once under race", async () => {
+  it("parent approve with three held sets awards badge_first_set exactly once", async () => {
     if (skip) {
       return;
     }
-    const player = await claimTeen("Badge Race Player");
-    const auth = { authorization: `Bearer ${player.device_token}` };
-    const posts = await Promise.all(
-      Array.from({ length: 8 }, () =>
-        app.inject({
-          method: "POST",
-          url: "/v1/sets",
-          headers: auth,
-          payload: {
-            client_set_id: randomUUID(),
-            client_player_id: player.player_profile_id,
-            game_id: SEED_GAME,
-            total_reps: 2,
-          },
-        }),
-      ),
-    );
-    for (const res of posts) {
-      expect([201, 503]).toContain(res.statusCode);
+    const kid = await claimUnder13("Badge Triple Held");
+    const auth = { authorization: `Bearer ${kid.device_token}` };
+    for (const reps of [3, 5, 7]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/v1/sets",
+        headers: auth,
+        payload: {
+          client_set_id: randomUUID(),
+          client_player_id: kid.player_profile_id,
+          game_id: SEED_GAME,
+          total_reps: reps,
+        },
+      });
+      expect(res.statusCode).toBe(201);
     }
+    await approveKidHeldSets(kid);
     const pool = getPool();
     const count = await pool.query(
       `SELECT COUNT(*)::int AS c FROM player_badges
        WHERE player_profile_id = $1::uuid AND badge_id = 'badge_first_set'`,
-      [player.player_profile_id],
+      [kid.player_profile_id],
     );
     expect(count.rows[0]?.c).toBe(1);
-    const anyNew = posts
-      .filter((r) => r.statusCode === 201)
-      .map((r) => r.json() as { new_badges: { id: string }[] })
-      .flatMap((b) => b.new_badges.map((x) => x.id));
-    expect(anyNew).toContain("badge_first_set");
+  });
+
+  it("parallel first posts award badge_first_set exactly once under race", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    for (let trial = 0; trial < 5; trial += 1) {
+      const player = await claimTeen(`Badge Race Player ${trial}`);
+      const auth = { authorization: `Bearer ${player.device_token}` };
+      const posts = await Promise.all(
+        Array.from({ length: 2 }, () =>
+          app.inject({
+            method: "POST",
+            url: "/v1/sets",
+            headers: auth,
+            payload: {
+              client_set_id: randomUUID(),
+              client_player_id: player.player_profile_id,
+              game_id: SEED_GAME,
+              total_reps: 2,
+            },
+          }),
+        ),
+      );
+      for (const res of posts) {
+        expect([201, 503]).toContain(res.statusCode);
+      }
+      const count = await pool.query(
+        `SELECT COUNT(*)::int AS c FROM player_badges
+         WHERE player_profile_id = $1::uuid AND badge_id = 'badge_first_set'`,
+        [player.player_profile_id],
+      );
+      expect(count.rows[0]?.c).toBe(1);
+    }
   });
 
   it("omitted duration_seconds does not award badge_sixty_second_club", async () => {
@@ -340,10 +377,24 @@ describe("player badges (integration)", () => {
     } finally {
       await pool.query(`ALTER TABLE player_badges_off RENAME TO player_badges`);
     }
+    const nextPost = await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: auth,
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: player.player_profile_id,
+        game_id: SEED_GAME,
+        total_reps: 2,
+      },
+    });
+    expect(nextPost.statusCode).toBe(201);
+    const nextIds = (nextPost.json() as { new_badges: { id: string }[] }).new_badges.map((b) => b.id);
+    expect(nextIds).toContain("badge_first_set");
+
     const replay = await app.inject({ method: "POST", url: "/v1/sets", headers: auth, payload });
     expect(replay.statusCode).toBe(200);
-    const ids = (replay.json() as { new_badges: { id: string }[] }).new_badges.map((b) => b.id);
-    expect(ids).toContain("badge_first_set");
+    expect((replay.json() as { new_badges: unknown[] }).new_badges).toEqual([]);
   });
 
   it("GET /v1/players/:playerId/badges enforces auth", async () => {
