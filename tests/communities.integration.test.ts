@@ -302,7 +302,7 @@ describe("communities (integration)", () => {
     const listed = (list.json() as { communities: { slug: string; visible_member_count: number }[] }).communities.find(
       (c) => c.slug === isolated.slug,
     );
-    // Only the opted-in teen with a published set counts; opt-out, held, and left members do not.
+    // Only the opted-in teen with a published set counts; opt-out and held-set members do not.
     const expectedVisibleOnList = 1;
     expect(listed?.visible_member_count).toBe(expectedVisibleOnList);
 
@@ -506,28 +506,73 @@ describe("communities (integration)", () => {
       headers: { authorization: `Bearer ${departed.device_token}` },
     });
     expect(leaveRes.statusCode).toBe(200);
-    clearTestProbeZeroCollisionForGame(isolated.gameId);
+
+    const [lowerId, higherId] = [activeA.player_profile_id, activeB.player_profile_id].sort();
+    expect(deriveEphemeralLeaderboardAlias(lowerId, isolated.gameId, 0)).toBe(sharedProbe);
+    expect(deriveEphemeralLeaderboardAlias(higherId, isolated.gameId, 0)).toBe(sharedProbe);
+    expect(deriveEphemeralLeaderboardAlias(higherId, isolated.gameId, 1)).not.toBe(sharedProbe);
+  }
+
+  type CommunityListRow = {
+    slug: string;
+    visible_member_count: number;
+    current_leader: { leaderboard_display_name: string; rep_count: number } | null;
+  };
+
+  function expectPopulatedCommunitiesInList(
+    communities: CommunityListRow[],
+    slugs: readonly string[],
+  ): void {
+    for (const slug of slugs) {
+      const row = communities.find((c) => c.slug === slug);
+      expect(row).toBeDefined();
+      expect(row!.visible_member_count).toBe(3);
+      expect(row!.current_leader).not.toBeNull();
+    }
   }
 
   it("uses bounded query count for GET /v1/communities as rows grow", async () => {
     if (skip) {
       return;
     }
-    await populateCommunityForListQueryGuard(await createIsolatedCommunityWithGame(pool));
-    const afterOnePopulated = await countQueriesDuring(async () => {
-      const res = await app.inject({ method: "GET", url: "/v1/communities" });
-      expect(res.statusCode).toBe(200);
-    });
+    const armedGameIds: string[] = [];
+    const populatedSlugs: string[] = [];
+    try {
+      const first = await createIsolatedCommunityWithGame(pool);
+      await populateCommunityForListQueryGuard(first);
+      armedGameIds.push(first.gameId);
+      populatedSlugs.push(first.slug);
 
-    for (let i = 0; i < 4; i++) {
-      await populateCommunityForListQueryGuard(await createIsolatedCommunityWithGame(pool));
+      const afterOnePopulated = await countQueriesDuring(async () => {
+        const res = await app.inject({ method: "GET", url: "/v1/communities" });
+        expect(res.statusCode).toBe(200);
+        expectPopulatedCommunitiesInList(
+          (res.json() as { communities: CommunityListRow[] }).communities,
+          populatedSlugs,
+        );
+      });
+
+      for (let i = 0; i < 4; i++) {
+        const isolated = await createIsolatedCommunityWithGame(pool);
+        await populateCommunityForListQueryGuard(isolated);
+        armedGameIds.push(isolated.gameId);
+        populatedSlugs.push(isolated.slug);
+      }
+      const afterFivePopulated = await countQueriesDuring(async () => {
+        const res = await app.inject({ method: "GET", url: "/v1/communities" });
+        expect(res.statusCode).toBe(200);
+        expectPopulatedCommunitiesInList(
+          (res.json() as { communities: CommunityListRow[] }).communities,
+          populatedSlugs,
+        );
+      });
+
+      expect(afterFivePopulated).toBe(afterOnePopulated);
+    } finally {
+      for (const gameId of armedGameIds) {
+        clearTestProbeZeroCollisionForGame(gameId);
+      }
     }
-    const afterFivePopulated = await countQueriesDuring(async () => {
-      const res = await app.inject({ method: "GET", url: "/v1/communities" });
-      expect(res.statusCode).toBe(200);
-    });
-
-    expect(afterFivePopulated).toBe(afterOnePopulated);
   });
 
   it("rate-limits squad join when enabled in test", async () => {
