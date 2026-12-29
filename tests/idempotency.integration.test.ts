@@ -318,6 +318,57 @@ describe("header idempotency cache (integration)", () => {
       expect(row.rows[0]?.expires_at.getTime()).toBeGreaterThan(Date.now() - 60_000);
     });
 
+    it("returns JSON validation errors for invalid eventId without double-send", async () => {
+      if (skip) {
+        return;
+      }
+      const player = await claimTeen(app, "Test Feed Bad Event");
+      const key = idemKey();
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/v1/feed/not-a-uuid/reactions",
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: { reaction_key: "cheer" },
+      });
+      expect(res.statusCode).toBe(400);
+      expect((res.json() as { code: string }).code).toBe("validation_error");
+    });
+
+    it("returns JSON not_found for missing feed event and allows a fresh retry", async () => {
+      if (skip) {
+        return;
+      }
+      const pool = getPool();
+      const player = await claimTeen(app, "Test Feed Not Found");
+      const missingEventId = randomUUID();
+      const key = idemKey();
+
+      const missing = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${missingEventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: { reaction_key: "wave" },
+      });
+      expect(missing.statusCode).toBe(404);
+      expect((missing.json() as { code: string }).code).toBe("not_found");
+
+      const eventId = await seedFeedEvent(player.player_profile_id);
+      const retry = await app.inject({
+        method: "POST",
+        url: `/v1/feed/${eventId}/reactions`,
+        headers: { authorization: `Bearer ${player.device_token}`, "idempotency-key": key },
+        payload: { reaction_key: "wave" },
+      });
+      expect(retry.statusCode).toBe(201);
+      expect(retry.headers["idempotency-replayed"]).toBeUndefined();
+      const cached = await pool.query<{ response_status: number }>(
+        `SELECT response_status FROM idempotency_keys WHERE idempotency_key = $1`,
+        [key],
+      );
+      expect(cached.rows[0]?.response_status).toBe(201);
+    });
+
     it("returns 422 when the same key is reused with a different body", async () => {
       if (skip) {
         return;
@@ -370,14 +421,15 @@ describe("header idempotency cache (integration)", () => {
       const seeded = await pool.query(
         `INSERT INTO idempotency_keys (
            principal_id, route, idempotency_key, body_hash,
-           response_status, response_body, expires_at
-         ) VALUES ($1, $2, $3, $4, 200, $5::jsonb, now() + interval '1 hour')`,
+           response_status, response_body, expires_at, owner_token, reserved_at
+         ) VALUES ($1, $2, $3, $4, 200, $5::jsonb, now() + interval '1 hour', $6, now())`,
         [
           parentId,
           "POST /v1/parent/approvals/:requestId/approve",
           key,
           "legacy-hash",
           JSON.stringify({ status: "approved", player_profile_id: claim.household_id }),
+          `parent-seed-owner-${key}`,
         ],
       );
       expect(seeded.rowCount).toBe(1);

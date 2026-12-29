@@ -32,7 +32,6 @@ describe("idempotency legacy schema secret purge", () => {
         { key: `legacy-nested-claim-${randomUUID()}`, body: { envelope: { claim_secret: "fixture-secret" } } },
         { key: `legacy-nested-device-${randomUUID()}`, body: { meta: { device_token: "raw_install_token_value" } } },
         { key: `legacy-invite-code-${randomUUID()}`, body: { invite_code: "WOLVES99" } },
-        { key: `legacy-code-${randomUUID()}`, body: { code: "JOIN42" } },
       ];
 
       for (const row of secretRows) {

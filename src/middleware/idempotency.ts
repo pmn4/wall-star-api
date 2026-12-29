@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
@@ -14,8 +14,12 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MIN_KEY_LENGTH = 8;
 /** Reserved response_status while the handler is in flight (insert-first lock). */
 const RESERVATION_STATUS = 0;
-const IN_PROGRESS_POLL_MS = 25;
-const IN_PROGRESS_MAX_WAIT_MS = 15_000;
+/** Waiters poll up to this long for an in-flight reservation before returning 409. */
+export const IN_PROGRESS_MAX_WAIT_MS = 15_000;
+const POLL_INTERVAL_INITIAL_MS = 25;
+const POLL_INTERVAL_MAX_MS = 500;
+/** Stale reservations can be taken over by a new request after this age. */
+export const STALE_RESERVATION_MS = 60_000;
 
 const allowlistedRouteKeys = new Set<string>();
 
@@ -53,7 +57,9 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function purgeExpiredCacheRows(): Promise<void> {
-  await getPool().query(`DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at < now()`);
+  await getPool().query(
+    `DELETE FROM idempotency_keys WHERE expires_at IS NOT NULL AND expires_at <= now()`,
+  );
 }
 
 type CacheRow = {
@@ -61,6 +67,8 @@ type CacheRow = {
   response_body: unknown;
   body_hash: string;
   expires_at: string | null;
+  owner_token: string;
+  reserved_at: string;
 };
 
 type IdempotencyRequestState = {
@@ -68,6 +76,7 @@ type IdempotencyRequestState = {
   route: string;
   principalId: string;
   bodyHash: string;
+  ownerToken: string;
 };
 
 function requestState(request: FastifyRequest): IdempotencyRequestState | undefined {
@@ -85,7 +94,7 @@ async function loadCacheRow(
   idempotencyKey: string,
 ): Promise<CacheRow | undefined> {
   const existing = await pool.query<CacheRow>(
-    `SELECT response_status, response_body, body_hash, expires_at
+    `SELECT response_status, response_body, body_hash, expires_at, owner_token, reserved_at
      FROM idempotency_keys
      WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3
      LIMIT 1`,
@@ -101,33 +110,101 @@ function rowIsExpired(row: CacheRow): boolean {
   return new Date(row.expires_at).getTime() <= Date.now();
 }
 
-async function deleteCacheRow(pool: Pool, principalId: string, route: string, idempotencyKey: string): Promise<void> {
+async function deleteExpiredCacheRow(
+  pool: Pool,
+  principalId: string,
+  route: string,
+  idempotencyKey: string,
+): Promise<void> {
   await pool.query(
     `DELETE FROM idempotency_keys
-     WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3`,
+     WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3
+       AND expires_at IS NOT NULL AND expires_at <= now()`,
     [principalId, route, idempotencyKey],
   );
 }
 
-async function tryReserveCacheRow(
+async function releaseReservation(pool: Pool, state: IdempotencyRequestState): Promise<void> {
+  await pool.query(
+    `DELETE FROM idempotency_keys
+     WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3
+       AND owner_token = $4
+       AND response_status = $5`,
+    [state.principalId, state.route, state.idempotencyKey, state.ownerToken, RESERVATION_STATUS],
+  );
+}
+
+async function tryInsertReservation(
   pool: Pool,
   principalId: string,
   route: string,
   idempotencyKey: string,
   bodyHash: string,
+  ownerToken: string,
 ): Promise<boolean> {
   const expiresAt = new Date(Date.now() + CACHE_TTL_MS).toISOString();
   const inserted = await pool.query(
     `INSERT INTO idempotency_keys (
        principal_id, route, idempotency_key, body_hash,
-       response_status, response_body, expires_at
+       response_status, response_body, expires_at, owner_token, reserved_at
      )
-     VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, $6)
+     VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, $6, $7, now())
      ON CONFLICT (principal_id, route, idempotency_key) DO NOTHING
      RETURNING principal_id`,
-    [principalId, route, idempotencyKey, bodyHash, RESERVATION_STATUS, expiresAt],
+    [principalId, route, idempotencyKey, bodyHash, RESERVATION_STATUS, expiresAt, ownerToken],
   );
   return (inserted.rowCount ?? 0) > 0;
+}
+
+async function tryTakeStaleReservation(
+  pool: Pool,
+  principalId: string,
+  route: string,
+  idempotencyKey: string,
+  bodyHash: string,
+  ownerToken: string,
+): Promise<boolean> {
+  const expiresAt = new Date(Date.now() + CACHE_TTL_MS).toISOString();
+  const updated = await pool.query(
+    `UPDATE idempotency_keys
+     SET owner_token = $4,
+         reserved_at = now(),
+         body_hash = $5,
+         expires_at = $6,
+         response_body = '{}'::jsonb
+     WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3
+       AND response_status = $7
+       AND reserved_at < now() - ($8::bigint * interval '1 millisecond')
+     RETURNING principal_id`,
+    [
+      principalId,
+      route,
+      idempotencyKey,
+      ownerToken,
+      bodyHash,
+      expiresAt,
+      RESERVATION_STATUS,
+      STALE_RESERVATION_MS,
+    ],
+  );
+  return (updated.rowCount ?? 0) > 0;
+}
+
+async function acquireReservation(
+  pool: Pool,
+  principalId: string,
+  route: string,
+  idempotencyKey: string,
+  bodyHash: string,
+): Promise<{ acquired: boolean; ownerToken: string }> {
+  const ownerToken = randomUUID();
+  if (await tryInsertReservation(pool, principalId, route, idempotencyKey, bodyHash, ownerToken)) {
+    return { acquired: true, ownerToken };
+  }
+  if (await tryTakeStaleReservation(pool, principalId, route, idempotencyKey, bodyHash, ownerToken)) {
+    return { acquired: true, ownerToken };
+  }
+  return { acquired: false, ownerToken };
 }
 
 async function waitForCompletedRow(
@@ -137,19 +214,21 @@ async function waitForCompletedRow(
   idempotencyKey: string,
 ): Promise<CacheRow | undefined> {
   const deadline = Date.now() + IN_PROGRESS_MAX_WAIT_MS;
+  let pollMs = POLL_INTERVAL_INITIAL_MS;
   while (Date.now() < deadline) {
     const row = await loadCacheRow(pool, principalId, route, idempotencyKey);
     if (!row) {
       return undefined;
     }
     if (rowIsExpired(row)) {
-      await deleteCacheRow(pool, principalId, route, idempotencyKey);
+      await deleteExpiredCacheRow(pool, principalId, route, idempotencyKey);
       return undefined;
     }
     if (row.response_status !== RESERVATION_STATUS) {
       return row;
     }
-    await sleep(IN_PROGRESS_POLL_MS);
+    await sleep(pollMs);
+    pollMs = Math.min(pollMs * 2, POLL_INTERVAL_MAX_MS);
   }
   return undefined;
 }
@@ -186,7 +265,11 @@ async function replayOrReject(
     return "conflict";
   }
   if (responsePayloadContainsSecrets(row.response_body)) {
-    await deleteCacheRow(pool, principalId, route, idempotencyKey);
+    await pool.query(
+      `DELETE FROM idempotency_keys
+       WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3`,
+      [principalId, route, idempotencyKey],
+    );
     return "secret_purged";
   }
   reply.header("Idempotency-Replayed", "true");
@@ -254,29 +337,43 @@ export async function registerIdempotency(app: FastifyInstance): Promise<void> {
 
     void purgeExpiredCacheRows();
 
+    let pollMs = POLL_INTERVAL_INITIAL_MS;
     for (let attempt = 0; attempt < 40; attempt += 1) {
       let row = await loadCacheRow(pool, principalId, route, idempotencyKey);
       if (row && rowIsExpired(row)) {
-        await deleteCacheRow(pool, principalId, route, idempotencyKey);
+        await deleteExpiredCacheRow(pool, principalId, route, idempotencyKey);
         row = undefined;
       }
 
       if (!row) {
-        const reserved = await tryReserveCacheRow(pool, principalId, route, idempotencyKey, bodyHash);
-        if (reserved) {
-          setRequestState(request, { idempotencyKey, route, principalId, bodyHash });
+        const reservation = await acquireReservation(pool, principalId, route, idempotencyKey, bodyHash);
+        if (reservation.acquired) {
+          setRequestState(request, {
+            idempotencyKey,
+            route,
+            principalId,
+            bodyHash,
+            ownerToken: reservation.ownerToken,
+          });
           return;
         }
-        await sleep(IN_PROGRESS_POLL_MS);
+        await sleep(pollMs);
+        pollMs = Math.min(pollMs * 2, POLL_INTERVAL_MAX_MS);
         continue;
       }
 
       if (row.response_status === RESERVATION_STATUS) {
         const completed = await waitForCompletedRow(pool, principalId, route, idempotencyKey);
         if (!completed) {
-          const reserved = await tryReserveCacheRow(pool, principalId, route, idempotencyKey, bodyHash);
-          if (reserved) {
-            setRequestState(request, { idempotencyKey, route, principalId, bodyHash });
+          const reservation = await acquireReservation(pool, principalId, route, idempotencyKey, bodyHash);
+          if (reservation.acquired) {
+            setRequestState(request, {
+              idempotencyKey,
+              route,
+              principalId,
+              bodyHash,
+              ownerToken: reservation.ownerToken,
+            });
             return;
           }
           sendInProgress(reply);
@@ -289,15 +386,33 @@ export async function registerIdempotency(app: FastifyInstance): Promise<void> {
       if (outcome === "replayed" || outcome === "conflict") {
         return;
       }
-      // secret_purged: loop to reserve fresh
+      pollMs = POLL_INTERVAL_INITIAL_MS;
     }
 
     sendInProgress(reply);
   });
 
+  app.addHook("onError", async (request) => {
+    const state = requestState(request);
+    if (!state) {
+      return;
+    }
+    await releaseReservation(getPool(), state);
+  });
+
   app.addHook("onSend", async (request, reply, payload) => {
     const state = requestState(request);
-    if (!state || reply.statusCode >= 500) {
+    if (!state) {
+      return payload;
+    }
+
+    if (reply.statusCode >= 500) {
+      await releaseReservation(getPool(), state);
+      return payload;
+    }
+
+    if (reply.statusCode >= 400) {
+      await releaseReservation(getPool(), state);
       return payload;
     }
 
@@ -307,27 +422,25 @@ export async function registerIdempotency(app: FastifyInstance): Promise<void> {
     }
     if (responsePayloadContainsSecrets(body)) {
       request.log.error({ route: state.route }, "refused to cache idempotency response containing secrets");
-      await getPool().query(
-        `DELETE FROM idempotency_keys
-         WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3`,
-        [state.principalId, state.route, state.idempotencyKey],
-      );
+      await releaseReservation(getPool(), state);
       return payload;
     }
 
     const expiresAt = new Date(Date.now() + CACHE_TTL_MS);
     await getPool().query(
       `UPDATE idempotency_keys
-       SET response_status = $4,
-           response_body = $5,
-           expires_at = $6,
-           body_hash = $7
+       SET response_status = $5,
+           response_body = $6,
+           expires_at = $7,
+           body_hash = $8
        WHERE principal_id = $1 AND route = $2 AND idempotency_key = $3
-         AND response_status = $8`,
+         AND owner_token = $4
+         AND response_status = $9`,
       [
         state.principalId,
         state.route,
         state.idempotencyKey,
+        state.ownerToken,
         reply.statusCode,
         body,
         expiresAt.toISOString(),

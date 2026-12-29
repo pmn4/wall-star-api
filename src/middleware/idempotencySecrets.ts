@@ -1,12 +1,8 @@
 /** Matches device bearer tokens in serialized JSON (defense in depth for cache storage). */
 const WST_TOKEN_IN_JSON = /wst_[A-Za-z0-9_-]{10,}/;
 
-const SECRET_FIELD_NAMES = new Set([
-  "device_token",
-  "claim_secret",
-  "invite_code",
-  "code",
-]);
+/** JSON field names whose values must never be stored in the idempotency cache. */
+const SECRET_FIELD_NAMES = new Set(["device_token", "claim_secret", "invite_code"]);
 
 function fieldNameIsSecret(field: string): boolean {
   return SECRET_FIELD_NAMES.has(field);
@@ -14,6 +10,7 @@ function fieldNameIsSecret(field: string): boolean {
 
 /**
  * Returns true when a response must not be stored in the header idempotency cache.
+ * Normal API error shapes with a top-level `code` string are allowed.
  */
 export function responsePayloadContainsSecrets(payload: unknown): boolean {
   if (payload == null || typeof payload !== "object") {
@@ -53,7 +50,7 @@ export function responsePayloadContainsSecrets(payload: unknown): boolean {
 }
 
 /**
- * Wider secret purge than migration 1735067100000 (nested claim_secret/device_token, invite_code, code).
+ * Wider secret purge than migration 1735067100000 (nested claim_secret/device_token, invite_code).
  * Shared with integration tests; production purge already ran via that migration.
  */
 export const IDEMPOTENCY_SECRET_CACHE_PURGE_SQL = `
@@ -61,7 +58,6 @@ export const IDEMPOTENCY_SECRET_CACHE_PURGE_SQL = `
   WHERE response_body @? '$.**.claim_secret ? (@ != null)'
      OR response_body @? '$.**.device_token ? (@ != null)'
      OR response_body->>'invite_code' IS NOT NULL
-     OR response_body->>'code' IS NOT NULL
      OR response_body #>> '{invite,code}' IS NOT NULL
      OR (response_body::text ~ 'wst_[A-Za-z0-9_-]{10,}');
 `.trim();

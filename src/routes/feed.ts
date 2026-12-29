@@ -28,8 +28,7 @@ export async function registerFeedRoutes(app: FastifyInstance): Promise<void> {
         principal = await requireDevicePrincipal(request);
       } catch (err) {
         if (err instanceof ApiError) {
-          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
-          return;
+          return reply.status(err.statusCode).send(errorBody(err.code, err.message));
         }
         throw err;
       }
@@ -37,15 +36,13 @@ export async function registerFeedRoutes(app: FastifyInstance): Promise<void> {
       const { eventId } = request.params as { eventId: string };
       const feedEventId = parseUuid(eventId);
       if (!feedEventId) {
-        void reply.status(400).send(errorBody(ApiErrorCode.validation, "eventId must be a UUID"));
-        return;
+        return reply.status(400).send(errorBody(ApiErrorCode.validation, "eventId must be a UUID"));
       }
 
       const body = (request.body ?? {}) as ReactionBody;
       const reactionKey = body.reaction_key?.trim();
-      if (!reactionKey) {
-        void reply.status(400).send(errorBody(ApiErrorCode.validation, "reaction_key is required"));
-        return;
+      if (!reactionKey || typeof body.reaction_key === "number") {
+        return reply.status(400).send(errorBody(ApiErrorCode.validation, "reaction_key is required"));
       }
 
       const pool = getPool();
@@ -53,8 +50,7 @@ export async function registerFeedRoutes(app: FastifyInstance): Promise<void> {
         feedEventId,
       ]);
       if (!eventRow.rowCount) {
-        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Feed event not found"));
-        return;
+        return reply.status(404).send(errorBody(ApiErrorCode.notFound, "Feed event not found"));
       }
 
       const inserted = await pool.query<{ id: string }>(
@@ -67,8 +63,7 @@ export async function registerFeedRoutes(app: FastifyInstance): Promise<void> {
       );
       const reactionId = inserted.rows[0]?.id;
       if (!reactionId) {
-        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Reaction unavailable"));
-        return;
+        return reply.status(503).send(errorBody(ApiErrorCode.internal, "Reaction unavailable"));
       }
 
       return reply.status(201).send({

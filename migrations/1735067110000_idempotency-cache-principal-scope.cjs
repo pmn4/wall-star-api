@@ -38,15 +38,8 @@ exports.down = (pgm) => {
   pgm.dropIndex("idempotency_keys", ["expires_at"]);
   pgm.dropConstraint("idempotency_keys", "idempotency_keys_pkey");
   pgm.addColumn("idempotency_keys", { key: { type: "text" } });
-  pgm.sql(`UPDATE idempotency_keys SET key = idempotency_key`);
-  // Lossy rollback: scoped rows can share the same idempotency_key across principals;
-  // the legacy primary key is key alone, so drop extras before restoring it.
-  pgm.sql(`
-    DELETE FROM idempotency_keys a
-    USING idempotency_keys b
-    WHERE a.idempotency_key = b.idempotency_key
-      AND a.ctid < b.ctid
-  `);
+  // Lossy rollback: header idempotency rows are disposable cache only.
+  pgm.sql(`DELETE FROM idempotency_keys`);
   pgm.alterColumn("idempotency_keys", "key", { notNull: true });
   pgm.addConstraint("idempotency_keys", "idempotency_keys_pkey", { primaryKey: "key" });
   pgm.dropColumns("idempotency_keys", ["principal_id", "idempotency_key", "body_hash", "expires_at"]);
