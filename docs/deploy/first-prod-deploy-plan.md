@@ -7,6 +7,36 @@ Operational checklist for the first Wall Star API production release. This is no
 1. Run database migrations via the normal release path (`npm run migrate` on the release phase).
 2. Confirm application health checks and smoke tests against staging (if available).
 
+## Idempotency cache migrations (run with normal migrate)
+
+The first production deploy includes migrations `1735067100000` and `1735067110000`:
+
+- **`1735067100000_purge-idempotency-secret-cache`** — deletes cached idempotency replay rows whose stored response JSON still contains secrets (device tokens, claim secrets, invite codes, or `wst_` token-shaped strings).
+- **`1735067110000_idempotency-cache-principal-scope`** — adds principal-scoped cache columns, then **deletes every legacy row** where `principal_id IS NULL` (all pre-existing cache entries at that step).
+
+These rows are a **disposable HTTP idempotency cache**, not user profile or household data. Removing them does not affect API correctness; clients may simply retry idempotent requests.
+
+**Production data deletion:** this wipes the legacy cache and will reset admin metrics that count those rows:
+
+- **Idempotency keys** total on the admin overview (`stats.ts` overview count).
+- **API idempotency 4xx+ (daily)** chart (`charts.ts` daily buckets over `idempotency_keys`).
+
+Do **not** run this deploy until **both**:
+
+- **Patrick Newell** gives explicit sign-off on deleting these cache rows, and
+- **Star Lord** gives explicit go-ahead for the deploy.
+
+### Pre-deploy record (read-only)
+
+Run against production (read-only session) and save the count in the deploy log before migrate:
+
+```sql
+SELECT COUNT(*)::bigint AS legacy_idempotency_cache_rows
+FROM idempotency_keys;
+```
+
+After migrate, expect this count to drop to zero (or to only new scoped cache rows created post-deploy).
+
 ## One-time data cleanup: legacy `duration_seconds = 60` defaults
 
 Before PR #11, when clients omitted `duration_seconds` on `POST /v1/sets`, rows were stored with `duration_seconds = 60` and `metadata.duration_client_provided = false`. Current behavior stores `NULL` for omissions. Production may still hold legacy rows that should be cleaned to match semantics.
