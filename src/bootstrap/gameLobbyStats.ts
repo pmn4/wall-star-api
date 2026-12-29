@@ -68,6 +68,7 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
     player_profile_id: string;
     best_total_reps: number;
     stored_display_name: string | null;
+    stored_source: string | null;
   }>(
     `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_ALL_GAMES_SQL}),
      ranked AS (
@@ -76,6 +77,7 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
          pb.player_profile_id,
          pb.best_total_reps,
          pgl.display_name AS stored_display_name,
+         pgl.source AS stored_source,
          ROW_NUMBER() OVER (
            PARTITION BY pb.game_id
            ORDER BY pb.best_total_reps DESC, pb.achieved_at ASC, pb.player_profile_id ASC
@@ -85,7 +87,7 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
          ON pgl.player_profile_id = pb.player_profile_id
         AND pgl.game_id = pb.game_id
      )
-     SELECT game_id::text, player_profile_id::text, best_total_reps, stored_display_name
+     SELECT game_id::text, player_profile_id::text, best_total_reps, stored_display_name, stored_source
      FROM ranked
      WHERE rank = 1`,
   );
@@ -101,11 +103,11 @@ async function loadLobbyStatsByGameIdUncached(pool: Pool): Promise<Map<string, G
   for (const row of leaders.rows) {
     const prior = map.get(row.game_id) ?? { participant_count: 0, current_leader: null };
     try {
-      const leaderboard_display_name = await resolveLeaderboardDisplayName(
-        pool,
+      const leaderboard_display_name = resolveLeaderboardDisplayName(
         row.player_profile_id,
         row.game_id,
         row.stored_display_name,
+        row.stored_source,
       );
       map.set(row.game_id, {
         participant_count: prior.participant_count,

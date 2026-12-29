@@ -4,6 +4,7 @@ import {
   parseApprovalRequestId,
   requireParentPrincipal,
 } from "../../internal/privacy/parentRouteGuard.js";
+import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
 import { awardBadgesForPostedSet } from "../badges/awardBadges.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
@@ -93,6 +94,7 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
       );
 
       await client.query("COMMIT");
+      clearLobbyStatsCache();
 
       for (const published of publishedSets.rows) {
         await awardBadgesForPostedSet(client, row.player_profile_id, published.id, request.log);

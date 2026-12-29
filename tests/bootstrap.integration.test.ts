@@ -62,9 +62,9 @@ async function enableLeaderboardVisibility(
     [playerProfileId],
   );
   await pool.query(
-    `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name)
-     VALUES ($1::uuid, $2::uuid, $3)
-     ON CONFLICT (player_profile_id, game_id) DO UPDATE SET display_name = EXCLUDED.display_name`,
+    `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+     VALUES ($1::uuid, $2::uuid, $3, 'legacy')
+     ON CONFLICT (player_profile_id, game_id) DO UPDATE SET display_name = EXCLUDED.display_name, source = 'legacy'`,
     [playerProfileId, gameId, alias],
   );
 }
@@ -446,12 +446,13 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     });
     expect(setRes.statusCode).toBe(201);
 
-    const aliasRow = await pool.query<{ display_name: string }>(
-      `SELECT display_name FROM player_game_leaderboard_names
+    const aliasRow = await pool.query<{ display_name: string; source: string }>(
+      `SELECT display_name, source FROM player_game_leaderboard_names
        WHERE player_profile_id = $1::uuid AND game_id = $2::uuid`,
       [claimed.player_profile_id, gameId],
     );
     const alias = aliasRow.rows[0]?.display_name;
+    expect(aliasRow.rows[0]?.source).toBe("generated");
     expect(alias).toBeDefined();
     expect(alias).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
     expect(aliasRevealsPlayerId(alias!, claimed.player_profile_id)).toBe(false);
@@ -525,6 +526,79 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     const board = await leaderboardSnapshot(clientRef);
     expect(JSON.stringify(board)).not.toContain(SECRET_KID_NAME);
     expect(board.top?.leaderboard_display_name).toMatch(GENERATED_LEADERBOARD_ALIAS_PATTERN);
+  });
+
+  it("bootstrap lobby cache invalidates immediately after parent approval publishes sets", async () => {
+    if (skip) {
+      return;
+    }
+    const prevTtl = process.env.BOOTSTRAP_LOBBY_CACHE_MS;
+    process.env.BOOTSTRAP_LOBBY_CACHE_MS = "5000";
+    clearLobbyStatsCache();
+
+    const tag = fixtureTag();
+    const { clientRef } = await createPublishedTestGame(pool);
+    const claim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: `Cache Fixture ${tag}`,
+        age_band: "under13",
+        device_install_id: randomUUID(),
+        claim_secret: `${tag}cache`.padEnd(32, "z"),
+      },
+    });
+    expect(claim.statusCode).toBe(201);
+    const kid = claim.json() as {
+      player_profile_id: string;
+      device_token: string;
+      household_id: string;
+      parent_approval_request_id: string;
+    };
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
+      [kid.household_id],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       VALUES ($1::uuid, true) ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = true`,
+      [kid.player_profile_id],
+    );
+
+    await app.inject({
+      method: "POST",
+      url: "/v1/sets",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: {
+        client_set_id: randomUUID(),
+        client_player_id: kid.player_profile_id,
+        game_id: clientRef,
+        total_reps: uniqueReps(`${tag}-cache-held`),
+      },
+    });
+
+    const before = await gameByClientId(clientRef);
+    expect(before?.participant_count ?? 0).toBe(0);
+    await gameByClientId(clientRef);
+
+    const parentId = randomUUID();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name)
+       VALUES ($1::uuid, $2::uuid, $3)`,
+      [parentId, kid.household_id, `Parent ${tag}`],
+    );
+    const approve = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer parent:${parentId}` },
+    });
+    expect(approve.statusCode).toBe(200);
+
+    const after = await gameByClientId(clientRef);
+    expect(after?.participant_count).toBe(1);
+
+    process.env.BOOTSTRAP_LOBBY_CACHE_MS = prevTtl ?? "0";
+    clearLobbyStatsCache();
   });
 
   it("loadLobbyStatsByGameId query count does not scale linearly with published game count", async () => {

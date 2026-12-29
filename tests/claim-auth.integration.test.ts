@@ -492,7 +492,7 @@ describe("claim + device token auth (integration)", () => {
     expect(replayBody.parent_approval_request_id).toBeNull();
   });
 
-  it("concurrent first claims with shared claim_secret yield exactly one 201 (others 200 or 409, never 503)", async () => {
+  it("concurrent first claims with shared claim_secret yield exactly one 201 (others 200 replay, never 503)", async () => {
     if (skip) {
       return;
     }
@@ -511,7 +511,7 @@ describe("claim + device token auth (integration)", () => {
     ]);
     const codes = [a.statusCode, b.statusCode, c.statusCode];
     expect(codes.filter((code) => code === 201)).toHaveLength(1);
-    expect(codes.every((code) => code === 200 || code === 201 || code === 409)).toBe(true);
+    expect(codes.every((code) => code === 200 || code === 201)).toBe(true);
     expect(codes.some((code) => code === 503)).toBe(false);
 
     const successes = [a, b, c].filter((r) => r.statusCode === 200 || r.statusCode === 201);

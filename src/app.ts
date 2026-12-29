@@ -18,7 +18,11 @@ import { registerV1Routes } from "./routes/v1.js";
 import { registerAdminRequestLog } from "./middleware/adminRequestLog.js";
 
 export async function buildApp() {
-  const app = Fastify({ logger: true });
+  // Heroku: trust exactly one proxy hop so rate limits key on the client IP in X-Forwarded-For.
+  const app = Fastify({
+    logger: true,
+    trustProxy: 1 as unknown as import("fastify").FastifyServerOptions["trustProxy"],
+  });
 
   await app.register(swagger, {
     openapi: {

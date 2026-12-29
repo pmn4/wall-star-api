@@ -67,6 +67,7 @@ export async function rankPublishedLeaderboard(
     player_profile_id: string;
     best_total_reps: number;
     stored_display_name: string | null;
+    stored_source: string | null;
     rank: number;
   }>(
     `WITH player_best AS (${ELIGIBLE_PLAYER_BEST_SQL}),
@@ -75,6 +76,7 @@ export async function rankPublishedLeaderboard(
          pb.player_profile_id,
          pb.best_total_reps,
          pgl.display_name AS stored_display_name,
+         pgl.source AS stored_source,
          ROW_NUMBER() OVER (
            ORDER BY pb.best_total_reps DESC, pb.achieved_at ASC, pb.player_profile_id ASC
          )::int AS rank
@@ -87,6 +89,7 @@ export async function rankPublishedLeaderboard(
        player_profile_id::text,
        best_total_reps,
        stored_display_name,
+       stored_source,
        rank
      FROM ranked
      ORDER BY rank ASC
@@ -96,11 +99,11 @@ export async function rankPublishedLeaderboard(
 
   const entries: RankedLeaderboardRow[] = [];
   for (const row of rows.rows) {
-    const leaderboard_display_name = await resolveLeaderboardDisplayName(
-      pool,
+    const leaderboard_display_name = resolveLeaderboardDisplayName(
       row.player_profile_id,
       gameId,
       row.stored_display_name,
+      row.stored_source,
     );
     entries.push({
       player_profile_id: row.player_profile_id,
