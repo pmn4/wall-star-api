@@ -45,7 +45,20 @@ const GLUED_PROVIDER_DOMAIN_RE =
 const ALLOWED_DISPLAY_NAME_SHAPE_RE =
   /^(?:(?:mr|mrs|ms|mx|dr|coach|prof)\.?\s+)?(?:(?:\p{L}\.)+\s*)?\p{L}[\p{L}'-]+(?:\s+\p{L}[\p{L}'-]+)*(?:\s+\p{L}\.?)?$/iu;
 
+function containsSpokenDotOrAtToken(normalized: string): boolean {
+  for (const token of normalized.split(/\s+/)) {
+    const bare = token.toLowerCase().replace(/\.$/, "");
+    if (bare === "dot" || bare === "at") {
+      return true;
+    }
+  }
+  return false;
+}
+
 function matchesAllowedDisplayNameShape(normalized: string): boolean {
+  if (containsSpokenDotOrAtToken(normalized)) {
+    return false;
+  }
   return ALLOWED_DISPLAY_NAME_SHAPE_RE.test(normalized);
 }
 
