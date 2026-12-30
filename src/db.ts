@@ -11,9 +11,16 @@ function poolOptions(): pg.PoolConfig {
     config.nodeEnv === "production" &&
     !connectionString.includes("localhost") &&
     !connectionString.includes("127.0.0.1");
-  return needsSsl
+  const shared: pg.PoolConfig = needsSsl
     ? { connectionString, ssl: { rejectUnauthorized: false } }
     : { connectionString };
+  if (config.nodeEnv === "test") {
+    return {
+      ...shared,
+      max: Number(process.env.PG_POOL_MAX ?? "30"),
+    };
+  }
+  return shared;
 }
 
 export function getPool(): pg.Pool {

@@ -11,9 +11,65 @@ describe("validatePrivateGroupName", () => {
     }
   });
 
-  it("rejects URLs, emails, and phone-like strings", () => {
-    expect(validatePrivateGroupName("https://x.test").ok).toBe(false);
+  it("rejects zero-width and format characters (Unicode Cf)", () => {
+    const zwsp = `Jamie\u200B`;
+    expect(validatePrivateGroupName(zwsp).ok).toBe(false);
+    expect(validatePrivateGroupName(`a\u200Cb`).ok).toBe(false);
+    expect(validatePrivateGroupName(`x\u2060y`).ok).toBe(false);
+    expect(validatePrivateGroupName(`\uFEFFPat`).ok).toBe(false);
+  });
+
+  it("rejects bidirectional override and embedding controls", () => {
+    expect(validatePrivateGroupName(`\u202Eevil`).ok).toBe(false);
+    expect(validatePrivateGroupName(`a\u202Al`).ok).toBe(false);
+    expect(validatePrivateGroupName(`x\u2066y`).ok).toBe(false);
+    expect(validatePrivateGroupName(`m\u200Ex`).ok).toBe(false);
+  });
+
+  it("rejects C1 control characters", () => {
+    expect(validatePrivateGroupName(`Al\u0081ex`).ok).toBe(false);
+  });
+
+  it("rejects mixed Latin with Cyrillic or Greek letters", () => {
+    expect(validatePrivateGroupName(`P\u0430t`).ok).toBe(false);
+    expect(validatePrivateGroupName(`A\u03B1lex`).ok).toBe(false);
+  });
+
+  it("rejects fullwidth at-sign after NFKC normalization", () => {
+    expect(validatePrivateGroupName(`kid\uFF20home`).ok).toBe(false);
+  });
+
+  it("rejects spaced and obfuscated email shapes", () => {
+    expect(validatePrivateGroupName("j o h n @ g m a i l").ok).toBe(false);
+    expect(validatePrivateGroupName("john at gmail dot com").ok).toBe(false);
     expect(validatePrivateGroupName("call me@home.com").ok).toBe(false);
+  });
+
+  it("rejects spelled-out phone digit runs", () => {
+    expect(validatePrivateGroupName("five five five 1234").ok).toBe(false);
     expect(validatePrivateGroupName("555-123-4567").ok).toBe(false);
+  });
+
+  it("rejects obfuscated URL and domain strings", () => {
+    expect(validatePrivateGroupName("https://x.test").ok).toBe(false);
+    expect(validatePrivateGroupName("www dot x dot com").ok).toBe(false);
+    expect(validatePrivateGroupName("reachme gmailcom").ok).toBe(false);
+  });
+
+  it.each([
+    "Jamie",
+    "J.R.",
+    "Mary-Kate",
+    "O'Neil",
+    "José",
+    "李小龙",
+    "Will 47",
+  ])("accepts legitimate display name %s", (name) => {
+    const result = validatePrivateGroupName(name);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (result.ok) {
+      expect(result.normalized.length).toBeGreaterThanOrEqual(1);
+      expect(result.normalized.length).toBeLessThanOrEqual(20);
+    }
   });
 });
