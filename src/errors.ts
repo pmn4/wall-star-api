@@ -15,6 +15,8 @@ export const ApiErrorCode = {
   inviteExpired: "invite_expired",
   alreadyClaimed: "already_claimed",
   consentDeliveryUnavailable: "consent_delivery_unavailable",
+  /** Pending consent code burned after too many failed confirm attempts. */
+  consentConfirmExhausted: "consent_confirm_exhausted",
 } as const;
 
 export type ApiErrorCode = (typeof ApiErrorCode)[keyof typeof ApiErrorCode];

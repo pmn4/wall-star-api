@@ -493,7 +493,195 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       `SELECT consent_method FROM parent_accounts WHERE id = $1::uuid LIMIT 1`,
       [parentAccountId],
     );
-    expect(method.rows[0]?.consent_method).toBe(ConsentMethod.unverified);
+    expect(method.rows[0]?.consent_method).toBe(ConsentMethod.revoked);
+  });
+
+  it("with ALLOW_UNVERIFIED_U13_CONSENT on, consent revoke still blocks under-13 publish and public surfaces", async () => {
+    if (skip) return;
+    setAllowUnverifiedU13Consent(true);
+    enableMemorySender();
+    const markerReps = 74_000 + Math.floor(Math.random() * 500);
+    const kid = await claimUnder13("Revoke Flag On");
+    await enablePublicVisibility(kid.household_id, kid.player_profile_id);
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
+    await confirmEmailPlus(parent_token);
+    await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer ${parent_token}` },
+    });
+    await postSet(kid.device_token, kid.player_profile_id, markerReps);
+
+    const boardBefore = await app.inject({
+      method: "GET",
+      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
+    });
+    expect(
+      (boardBefore.json() as { entries: { best_total_reps: number }[] }).entries.some(
+        (e) => e.best_total_reps === markerReps,
+      ),
+    ).toBe(true);
+
+    await sendDueConsentFollowups(pool, getTestConsentMessageSender(), new Date(Date.now() + 86_400_000));
+    const revokeToken = getTestConsentMessageSender().followups.at(-1)?.revokeToken;
+    await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/revoke",
+      payload: { revoke_token: revokeToken },
+    });
+
+    const boardAfter = await app.inject({
+      method: "GET",
+      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
+    });
+    expect(
+      (boardAfter.json() as { entries: { best_total_reps: number }[] }).entries.some(
+        (e) => e.best_total_reps === markerReps,
+      ),
+    ).toBe(false);
+  });
+
+  it("parent credential revoke does not change household consent_method", async () => {
+    if (skip) return;
+    setAllowUnverifiedU13Consent(false);
+    enableMemorySender();
+    const markerReps = 75_000 + Math.floor(Math.random() * 500);
+    const kid = await claimUnder13("Cred Revoke Consent");
+    await enablePublicVisibility(kid.household_id, kid.player_profile_id);
+    const { parentToken: parent_token, parentAccountId } = await insertParentWithWspToken(
+      pool,
+      kid.household_id,
+    );
+    await confirmEmailPlus(parent_token);
+    await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer ${parent_token}` },
+    });
+    await postSet(kid.device_token, kid.player_profile_id, markerReps);
+
+    const revokeCred = await app.inject({
+      method: "POST",
+      url: "/v1/parent/credentials/revoke",
+      headers: { authorization: `Bearer ${parent_token}` },
+    });
+    expect(revokeCred.statusCode).toBe(204);
+
+    const method = await pool.query<{ consent_method: string }>(
+      `SELECT consent_method FROM parent_accounts WHERE id = $1::uuid LIMIT 1`,
+      [parentAccountId],
+    );
+    expect(method.rows[0]?.consent_method).toBe(ConsentMethod.emailPlus);
+
+    const board = await app.inject({
+      method: "GET",
+      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
+    });
+    expect(
+      (board.json() as { entries: { best_total_reps: number }[] }).entries.some(
+        (e) => e.best_total_reps === markerReps,
+      ),
+    ).toBe(true);
+  });
+
+  it("locks out pending consent after five wrong confirm codes", async () => {
+    if (skip) return;
+    setAllowUnverifiedU13Consent(false);
+    enableMemorySender();
+    const kid = await claimUnder13("Confirm Lockout");
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
+    await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/start",
+      headers: { authorization: `Bearer ${parent_token}` },
+      payload: {
+        channel: "email",
+        destination: "lock@example.com",
+        adult_signal: { source: "apple_declared_age_range", age_range: "18+" },
+      },
+    });
+    const goodCode = getTestConsentMessageSender().consentRequests.at(-1)!.code;
+
+    for (let i = 0; i < 4; i += 1) {
+      const bad = await app.inject({
+        method: "POST",
+        url: "/v1/parent/consent/confirm",
+        headers: { authorization: `Bearer ${parent_token}` },
+        payload: { code: "000000" },
+      });
+      expect(bad.statusCode).toBe(401);
+    }
+
+    const fifth = await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/confirm",
+      headers: { authorization: `Bearer ${parent_token}` },
+      payload: { code: "000000" },
+    });
+    expect(fifth.statusCode).toBe(403);
+    expect((fifth.json() as { code: string }).code).toBe("consent_confirm_exhausted");
+
+    const staleGood = await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/confirm",
+      headers: { authorization: `Bearer ${parent_token}` },
+      payload: { code: goodCode },
+    });
+    expect(staleGood.statusCode).toBe(401);
+
+    const restart = await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/start",
+      headers: { authorization: `Bearer ${parent_token}` },
+      payload: {
+        channel: "email",
+        destination: "lock@example.com",
+        adult_signal: { source: "apple_declared_age_range", age_range: "18+" },
+      },
+    });
+    expect(restart.statusCode).toBe(201);
+    const freshCode = getTestConsentMessageSender().consentRequests.at(-1)!.code;
+    const ok = await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/confirm",
+      headers: { authorization: `Bearer ${parent_token}` },
+      payload: { code: freshCode },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect((ok.json() as { consent_method: string }).consent_method).toBe(ConsentMethod.emailPlus);
+  });
+
+  it("re-consent after VPC revoke requires a fresh email_plus confirmation", async () => {
+    if (skip) return;
+    setAllowUnverifiedU13Consent(true);
+    enableMemorySender();
+    const kid = await claimUnder13("Reconsent After Revoke");
+    const { parentToken: parent_token, parentAccountId } = await insertParentWithWspToken(
+      pool,
+      kid.household_id,
+    );
+    await confirmEmailPlus(parent_token);
+    await sendDueConsentFollowups(pool, getTestConsentMessageSender(), new Date(Date.now() + 86_400_000));
+    const revokeToken = getTestConsentMessageSender().followups.at(-1)?.revokeToken;
+    await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/revoke",
+      payload: { revoke_token: revokeToken },
+    });
+
+    const revokedRow = await pool.query<{ consent_method: string }>(
+      `SELECT consent_method FROM parent_accounts WHERE id = $1::uuid`,
+      [parentAccountId],
+    );
+    expect(revokedRow.rows[0]?.consent_method).toBe(ConsentMethod.revoked);
+
+    await confirmEmailPlus(parent_token, "fresh-parent@example.com");
+    const restored = await pool.query<{ consent_method: string; consent_revoked_at: Date | null }>(
+      `SELECT consent_method, consent_revoked_at FROM parent_accounts WHERE id = $1::uuid`,
+      [parentAccountId],
+    );
+    expect(restored.rows[0]?.consent_method).toBe(ConsentMethod.emailPlus);
+    expect(restored.rows[0]?.consent_revoked_at).toBeNull();
   });
 
   it("disabled sender returns 503 on consent start", async () => {

@@ -60,6 +60,13 @@ exports.up = (pgm) => {
 exports.down = (pgm) => {
   pgm.dropTable("parent_consent_requests");
 
+  // Rows with email/text plus must downgrade to a value the prior CHECK allows.
+  pgm.sql(
+    `UPDATE parent_accounts
+     SET consent_method = 'unverified', consent_verified_at = NULL
+     WHERE consent_method IN ('email_plus', 'text_plus')`,
+  );
+
   const LEGACY_CONSENT_METHOD_CHECK = `consent_method IN (
   'unverified',
   'legacy_stub_unverified',

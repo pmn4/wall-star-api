@@ -7,6 +7,10 @@ Operational checklist for the first Wall Star API production release. This is no
 1. Run database migrations via the normal release path (`npm run migrate` on the release phase).
 2. Confirm application health checks and smoke tests against staging (if available).
 
+### ALLOW_UNVERIFIED_U13_CONSENT prerequisite
+
+Do **not** set `ALLOW_UNVERIFIED_U13_CONSENT=true` in any environment until the **parent consent revoke gate fix** (distinct `consent_method = revoked` after VPC revoke) is deployed. Earlier builds mapped revoke to `unverified`, which would incorrectly allow under-13 publish when that flag is on.
+
 ## Idempotency cache migrations (run with normal migrate)
 
 The first production deploy includes migrations `1735067100000` and `1735067110000`:

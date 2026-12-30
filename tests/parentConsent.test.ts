@@ -34,6 +34,7 @@ describe("parentConsent", () => {
     };
     for (const method of [
       ConsentMethod.unverified,
+      ConsentMethod.revoked,
       ConsentMethod.legacyStubUnverified,
       ConsentMethod.paymentCardVerified,
     ] as const) {

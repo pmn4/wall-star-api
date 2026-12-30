@@ -22,6 +22,16 @@ describe("parent consent email/text migration roundtrip", () => {
           `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'parent_consent_requests'`,
         );
         expect(table.rowCount).toBe(1);
+
+        const household = await pool.query<{ id: string }>(
+          `INSERT INTO households DEFAULT VALUES RETURNING id::text`,
+        );
+        const householdId = household.rows[0]!.id;
+        await pool.query(
+          `INSERT INTO parent_accounts (household_id, display_name, consent_method, consent_verified_at)
+           VALUES ($1::uuid, 'Migration Fixture', 'email_plus', now())`,
+          [householdId],
+        );
       } finally {
         await pool.end();
       }

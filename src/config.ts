@@ -64,6 +64,14 @@ export const config = {
     parentConsentStartParentMax: Number(process.env.PARENT_CONSENT_START_PARENT_RATE_LIMIT_MAX ?? "5"),
     parentConsentStartParentWindow:
       process.env.PARENT_CONSENT_START_PARENT_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** Max entries in the in-memory parent consent-start per-parent bucket map. */
+    parentConsentStartParentBucketMax: Number(
+      process.env.PARENT_CONSENT_START_PARENT_BUCKET_MAX ?? "10000",
+    ),
+    /** Failed code entries on POST /v1/parent/consent/confirm before the pending request is burned. */
+    parentConsentConfirmMaxAttempts: Number(
+      process.env.PARENT_CONSENT_CONFIRM_MAX_ATTEMPTS ?? "5",
+    ),
   },
   admin: {
     cookieName: "wallstar_admin_session",
