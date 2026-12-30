@@ -59,6 +59,14 @@ describe("validatePrivateGroupName", () => {
     expect(validatePrivateGroupName("gmailcom").ok).toBe(false);
     expect(validatePrivateGroupName("will.io").ok).toBe(false);
     expect(validatePrivateGroupName("sam.co").ok).toBe(false);
+    expect(validatePrivateGroupName("bob.ly").ok).toBe(false);
+    expect(validatePrivateGroupName("sam.be").ok).toBe(false);
+    expect(validatePrivateGroupName("joe.in").ok).toBe(false);
+    expect(validatePrivateGroupName("kid.tk").ok).toBe(false);
+    expect(validatePrivateGroupName("me.to").ok).toBe(false);
+    expect(validatePrivateGroupName("x.test").ok).toBe(false);
+    expect(validatePrivateGroupName("mr.will").ok).toBe(false);
+    expect(validatePrivateGroupName("will dot ly").ok).toBe(false);
   });
 
   it("accepts initials followed by a spaced surname", () => {
@@ -68,10 +76,13 @@ describe("validatePrivateGroupName", () => {
 
   it.each([
     "Will N.",
+    "Will N",
     "Sam T.",
     "Mr. Will",
     "Ms. Ana",
+    "Mrs. Ruiz",
     "Dr. Lee",
+    "Coach Dan",
   ])("accepts honorific and first-name display pattern %s", (name) => {
     expect(validatePrivateGroupName(name).ok, name).toBe(true);
   });

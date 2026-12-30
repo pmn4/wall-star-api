@@ -41,35 +41,18 @@ const AT_HANDLE_RE = /@[a-z0-9_]{2,}/i;
 const GLUED_PROVIDER_DOMAIN_RE =
   /(?:^|[a-z0-9])(?:gmailcom|yahoocom|hotmailcom|outlookcom|icloudcom|protonmailcom)(?:$|[a-z0-9])/i;
 
-/** gTLDs / common ccTLDs — only these suffixes trigger domain detection (avoids "mr.will", "dr.lee"). */
-const ALLOWLISTED_TLDS = new Set<string>([
-  "ai",
-  "app",
-  "au",
-  "biz",
-  "ca",
-  "co",
-  "com",
-  "de",
-  "dev",
-  "edu",
-  "fr",
-  "gg",
-  "gov",
-  "info",
-  "io",
-  "me",
-  "net",
-  "org",
-  "tv",
-  "uk",
-  "us",
-  "xyz",
-]);
+const HONORIFIC_WORD =
+  "mr|mrs|ms|mx|dr|jr|sr|st|prof|coach|rev";
 
-function isAllowlistedTld(tld: string): boolean {
-  return ALLOWLISTED_TLDS.has(tld.toLowerCase());
-}
+/** Honorific abbreviation followed by a space (e.g. "Mr. Will") — not a hostname label. */
+const HONORIFIC_THEN_SPACE_RE = new RegExp(`\\b(?:${HONORIFIC_WORD})\\.\\s`, "i");
+
+const HONORIFIC_DOT_PREFIX_RE = new RegExp(`^(?:${HONORIFIC_WORD})\\.`, "i");
+const HONORIFIC_DOT_INTERNAL_RE = new RegExp(`\\.?(?:${HONORIFIC_WORD})\\.`, "gi");
+
+/** Final token is a lone surname initial, optional dot (e.g. "Will N." / "Sam T"). */
+const TRAILING_LAST_INITIAL_RE = /\s[a-z]\.?\s*$/i;
+
 function collapseInternalWhitespace(value: string): string {
   return value.replace(/[^\S\r\n]+/g, " ");
 }
@@ -106,32 +89,37 @@ function mixesLatinWithCyrillicOrGreek(value: string): boolean {
   return CYRILLIC_RE.test(value) || GREEK_RE.test(value);
 }
 
-/** label.allowlistedTld with no space after the dot (skips "J. Rivera"). */
-function containsDomainLikePattern(normalized: string): boolean {
-  const re = /\b[a-z0-9][a-z0-9-]*\.(?![\s.])([a-z]{2,})\b/gi;
-  for (const match of normalized.matchAll(re)) {
-    if (isAllowlistedTld(match[1]!)) {
-      return true;
-    }
-  }
-  return false;
+function normalizedForStrictDomainCheck(normalized: string): string {
+  return normalized.replace(TRAILING_LAST_INITIAL_RE, "");
 }
 
-function containsDomainInSquashed(squashed: string): boolean {
-  if (GLUED_PROVIDER_DOMAIN_RE.test(squashed)) {
+function squashedForStrictDomainCheck(normalized: string, squashed: string): string {
+  let candidate = squashed;
+  if (HONORIFIC_THEN_SPACE_RE.test(normalized)) {
+    candidate = candidate.replace(HONORIFIC_DOT_PREFIX_RE, "");
+    candidate = candidate.replace(HONORIFIC_DOT_INTERNAL_RE, ".");
+  }
+  if (TRAILING_LAST_INITIAL_RE.test(normalized)) {
+    candidate = candidate.replace(/[a-z]$/i, "");
+  }
+  return candidate;
+}
+
+/** Label.tld with 2+ letter TLD and no space immediately after the dot (not "J. Rivera"). */
+function containsDomainLikePattern(normalized: string): boolean {
+  const candidate = normalizedForStrictDomainCheck(normalized);
+  return /\b[a-z0-9][a-z0-9-]*\.(?![\s.])([a-z]{2,})\b/i.test(candidate);
+}
+
+function containsDomainInSquashed(normalized: string, squashed: string): boolean {
+  const candidate = squashedForStrictDomainCheck(normalized, squashed);
+  if (GLUED_PROVIDER_DOMAIN_RE.test(candidate)) {
     return true;
   }
-  // Single-letter initials with dotted surname (e.g. j.r.smith), not hostnames.
-  if (/^([a-z]\.)+[a-z]{2,}$/i.test(squashed)) {
+  if (/^([a-z]\.)+[a-z]{2,}$/i.test(candidate)) {
     return false;
   }
-  const re = /\b[a-z0-9][a-z0-9-]*\.([a-z]{2,})\b/gi;
-  for (const match of squashed.matchAll(re)) {
-    if (isAllowlistedTld(match[1]!)) {
-      return true;
-    }
-  }
-  return false;
+  return /\b[a-z0-9]{2,}\.[a-z]{2,}\b/i.test(candidate);
 }
 
 /**
@@ -173,7 +161,7 @@ function contactViolationMessage(normalized: string, squashed: string): string |
       return "private_group_name must not contain social handles";
     }
   }
-  if (containsDomainLikePattern(normalized) || containsDomainInSquashed(squashed)) {
+  if (containsDomainLikePattern(normalized) || containsDomainInSquashed(normalized, squashed)) {
     return "private_group_name must not contain URLs or domain names";
   }
   if (
