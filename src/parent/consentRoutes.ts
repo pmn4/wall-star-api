@@ -313,9 +313,11 @@ export function registerParentConsentRoutes(
                 [pendingRow.id, nextFailures],
               );
               await client.query("COMMIT");
-              void reply
-                .status(401)
-                .send(errorBody(ApiErrorCode.unauthorized, "Invalid or expired consent request"));
+              const attemptsRemaining = Math.max(0, maxAttempts - nextFailures);
+              void reply.status(401).send({
+                ...errorBody(ApiErrorCode.unauthorized, "Invalid or expired consent request"),
+                attempts_remaining: attemptsRemaining,
+              });
               return;
             }
           }

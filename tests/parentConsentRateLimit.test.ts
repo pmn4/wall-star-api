@@ -58,9 +58,19 @@ describe("parentConsentStartParentRateLimitPreHandler", () => {
     await parentConsentStartParentRateLimitPreHandler(mockParentRequest("wsp_cap_c"), mockReply);
     expect(parentConsentStartParentRateLimitBucketCountForTest()).toBe(2);
 
-    await expect(
-      parentConsentStartParentRateLimitPreHandler(mockParentRequest("wsp_cap_c"), mockReply),
-    ).rejects.toBeInstanceOf(ApiError);
+    let rateLimited: unknown;
+    try {
+      await parentConsentStartParentRateLimitPreHandler(mockParentRequest("wsp_cap_c"), mockReply);
+    } catch (err) {
+      rateLimited = err;
+    }
+    expect(rateLimited).toBeInstanceOf(ApiError);
+    const apiErr = rateLimited as ApiError;
+    expect(apiErr.statusCode).toBe(429);
+    const retryAfter = Number(apiErr.headers?.["Retry-After"]);
+    expect(Number.isInteger(retryAfter)).toBe(true);
+    expect(retryAfter).toBeGreaterThanOrEqual(1);
+    expect(retryAfter).toBeLessThanOrEqual(60);
 
     await parentConsentStartParentRateLimitPreHandler(mockParentRequest("wsp_cap_a"), mockReply);
     expect(parentConsentStartParentRateLimitBucketCountForTest()).toBe(2);
