@@ -106,7 +106,7 @@ Video never uploads — no multipart media in `ROUTES.md`. `POST /v1/sets` store
 **(a) Flow**
 
 1. Parent completes COPPA direct notice in the Wall Star parent experience.
-2. Parent enters a card through [Stripe Checkout](https://stripe.com/pricing) or [Stripe Elements](https://docs.stripe.com/payments/accept-a-payment) (hosted UI or PCI-scoped Elements — Wall Star never stores PAN).
+2. Parent enters a card through [Stripe Checkout](https://docs.stripe.com/payments/checkout) or [Stripe Elements](https://docs.stripe.com/payments/accept-a-payment) (hosted UI or PCI-scoped Elements — Wall Star never stores PAN).
 3. Server creates a small **PaymentIntent** charge (e.g. $0.50–$1.00), then refunds it after success.
 4. On `payment_intent.succeeded` (and after refund is initiated), mark the household verified: `consent_method = payment_card_verified`, `consent_verified_at = now()`, store only the Stripe PaymentIntent or Charge id as the vendor reference. No card number, CVV, or full track data in Wall Star’s database.
 
@@ -114,7 +114,7 @@ Video never uploads — no multipart media in `ROUTES.md`. `POST /v1/sets` store
 
 Stripe’s US **Payments** pricing page states **2.9% + $0.30 per successful transaction for domestic cards** ([Stripe Pricing](https://stripe.com/pricing)).
 
-Stripe’s refund documentation states that for card and most other payment methods there is **no separate refund fee**, but **“The payment processing … costs from the original transaction are not returned”** ([Refund and cancel payments](https://docs.stripe.com/refunds)).
+Stripe’s pricing FAQ states that for cards and most other payment methods there is **no separate refund fee**, but **“The payment processing and currency conversion costs from the original transaction are not returned.”** ([Stripe Pricing](https://stripe.com/pricing)). The refunds documentation puts the same point differently: **“Stripe’s processing fees from the original transaction aren’t returned.”** ([Refund and cancel payments](https://docs.stripe.com/refunds)).
 
 | Charge | Card fee (2.9% + $0.30) | Net fee if full refund (processing not returned) |
 |--------|-------------------------|-----------------------------------------------------|

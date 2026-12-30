@@ -18,7 +18,6 @@ function isStubParentBearerEnabled(): boolean {
 export async function requireParentPrincipal(
   request: FastifyRequest,
   _reply: FastifyReply,
-  options?: { allowRevokedCredential?: boolean },
 ): Promise<{ parentAccountId: string; householdId: string }> {
   const auth = request.headers.authorization;
   const bearer = auth?.match(/^Bearer\s+(\S+)$/i);
@@ -47,12 +46,10 @@ export async function requireParentPrincipal(
       [tokenHash],
     );
     const row = result.rows[0];
-    if (!row || (row.revoked_at && !options?.allowRevokedCredential)) {
+    if (!row || row.revoked_at) {
       throw new ApiError(ApiErrorCode.unauthorized, "Invalid or revoked parent token", 401);
     }
-    if (!row.revoked_at) {
-      await pool.query(`UPDATE parent_credentials SET last_used_at = now() WHERE token_hash = $1`, [tokenHash]);
-    }
+    await pool.query(`UPDATE parent_credentials SET last_used_at = now() WHERE token_hash = $1`, [tokenHash]);
     return { parentAccountId: row.parent_account_id, householdId: row.household_id };
   }
 
