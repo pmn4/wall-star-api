@@ -63,6 +63,35 @@ export function inviteCreateRateLimitByDevice(): { max: number; timeWindow: stri
   };
 }
 
+export function parentSessionRateLimitByIp(): { max: number; timeWindow: string } {
+  return {
+    max: Number(process.env.PARENT_SESSION_RATE_LIMIT_MAX ?? String(config.rateLimit.parentSessionMax)),
+    timeWindow: process.env.PARENT_SESSION_RATE_LIMIT_WINDOW ?? config.rateLimit.parentSessionWindow,
+  };
+}
+
+export function parentLinkCodeRateLimitByIp(): { max: number; timeWindow: string } {
+  return {
+    max: Number(
+      process.env.PARENT_LINK_CODE_RATE_LIMIT_MAX ?? String(config.rateLimit.parentLinkCodeMax),
+    ),
+    timeWindow:
+      process.env.PARENT_LINK_CODE_RATE_LIMIT_WINDOW ?? config.rateLimit.parentLinkCodeWindow,
+  };
+}
+
+export function parentLinkCodeRateLimitByDevice(): { max: number; timeWindow: string } {
+  return {
+    max: Number(
+      process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_MAX ??
+        String(config.rateLimit.parentLinkCodeDeviceMax),
+    ),
+    timeWindow:
+      process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_WINDOW ??
+      config.rateLimit.parentLinkCodeDeviceWindow,
+  };
+}
+
 export async function registerPublicRateLimitPlugin(app: FastifyInstance): Promise<void> {
   await app.register(rateLimit, {
     global: false,

@@ -1,8 +1,10 @@
 /** Matches device bearer tokens in serialized JSON (defense in depth for cache storage). */
 const WST_TOKEN_IN_JSON = /wst_[A-Za-z0-9_-]{10,}/;
+/** Matches parent session bearer tokens in serialized JSON. */
+const WSP_TOKEN_IN_JSON = /wsp_[A-Za-z0-9_-]{10,}/;
 
 /** JSON field names whose values must never be stored in the idempotency cache. */
-const SECRET_FIELD_NAMES = new Set(["device_token", "claim_secret", "invite_code"]);
+const SECRET_FIELD_NAMES = new Set(["device_token", "claim_secret", "invite_code", "parent_token"]);
 
 function fieldNameIsSecret(field: string): boolean {
   return SECRET_FIELD_NAMES.has(field);
@@ -14,7 +16,7 @@ function fieldNameIsSecret(field: string): boolean {
  */
 export function responsePayloadContainsSecrets(payload: unknown): boolean {
   if (payload == null || typeof payload !== "object") {
-    if (typeof payload === "string" && WST_TOKEN_IN_JSON.test(payload)) {
+    if (typeof payload === "string" && (WST_TOKEN_IN_JSON.test(payload) || WSP_TOKEN_IN_JSON.test(payload))) {
       return true;
     }
     return false;
@@ -46,7 +48,7 @@ export function responsePayloadContainsSecrets(payload: unknown): boolean {
     }
   }
   const serialized = JSON.stringify(payload);
-  return WST_TOKEN_IN_JSON.test(serialized);
+  return WST_TOKEN_IN_JSON.test(serialized) || WSP_TOKEN_IN_JSON.test(serialized);
 }
 
 /**
@@ -59,5 +61,7 @@ export const IDEMPOTENCY_SECRET_CACHE_PURGE_SQL = `
      OR response_body @? '$.**.device_token ? (@ != null)'
      OR response_body->>'invite_code' IS NOT NULL
      OR response_body #>> '{invite,code}' IS NOT NULL
-     OR (response_body::text ~ 'wst_[A-Za-z0-9_-]{10,}');
+     OR (response_body::text ~ 'wst_[A-Za-z0-9_-]{10,}')
+     OR (response_body::text ~ 'wsp_[A-Za-z0-9_-]{10,}')
+     OR response_body @? '$.**.parent_token ? (@ != null)';
 `.trim();

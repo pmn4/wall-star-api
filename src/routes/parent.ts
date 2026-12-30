@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { FastifyInstance } from "fastify";
 
 import { hashLinkCode } from "../auth/linkCode.js";
@@ -9,6 +11,7 @@ import {
 } from "../../internal/privacy/parentRouteGuard.js";
 import { ConsentMethod } from "../../internal/privacy/parentConsent.js";
 import { isParentSelfLinkExchangeEnabled } from "../config/allowUnverifiedU13Consent.js";
+import { parentSessionRateLimitByIp } from "../middleware/publicRateLimit.js";
 import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
 import { awardBadgesForPostedSet } from "../badges/awardBadges.js";
 import { ensureFeedEventForPostedSet } from "../feed/writeFeedEvent.js";
@@ -26,82 +29,148 @@ function sendInvalidLinkCode(reply: import("fastify").FastifyReply): void {
 }
 
 export async function registerParentRoutes(app: FastifyInstance): Promise<void> {
-  app.post("/v1/parent/session", async (request, reply) => {
-    if (!isParentSelfLinkExchangeEnabled()) {
-      void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Not found"));
+  app.post(
+    "/v1/parent/session",
+    { config: { rateLimit: parentSessionRateLimitByIp() } },
+    async (request, reply) => {
+      if (!isParentSelfLinkExchangeEnabled()) {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Not found"));
+        return;
+      }
+
+      const raw = request.body;
+      if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "Request body must be a JSON object"));
+        return;
+      }
+      const code = (raw as { code?: unknown }).code;
+      if (typeof code !== "string" || !code.trim()) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "code is required"));
+        return;
+      }
+
+      const codeHash = hashLinkCode(code);
+      const pool = getPool();
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+
+        const claimed = await client.query<{
+          id: string;
+          household_id: string;
+        }>(
+          `UPDATE household_link_codes
+           SET used_at = now()
+           WHERE code_hash = $1
+             AND used_at IS NULL
+             AND revoked_at IS NULL
+             AND expires_at > now()
+           RETURNING id::text, household_id::text`,
+          [codeHash],
+        );
+        const linkRow = claimed.rows[0];
+        if (!linkRow) {
+          await client.query("ROLLBACK");
+          sendInvalidLinkCode(reply);
+          return;
+        }
+
+        const parentRow = await client.query<{ id: string }>(
+          `INSERT INTO parent_accounts (household_id, consent_method, consent_verified_at)
+           VALUES ($1::uuid, $2, NULL)
+           RETURNING id::text`,
+          [linkRow.household_id, ConsentMethod.unverified],
+        );
+        const parentAccountId = parentRow.rows[0]?.id;
+        if (!parentAccountId) {
+          await client.query("ROLLBACK");
+          void reply.status(503).send(errorBody(ApiErrorCode.internal, "Session unavailable"));
+          return;
+        }
+
+        const { token, tokenHash } = mintParentToken();
+        await client.query(
+          `INSERT INTO parent_credentials (parent_account_id, token_hash)
+           VALUES ($1::uuid, $2)`,
+          [parentAccountId, tokenHash],
+        );
+
+        await client.query("COMMIT");
+        void reply.status(201).send({
+          parent_token: token,
+          parent_account_id: parentAccountId,
+          household_id: linkRow.household_id,
+          consent_method: ConsentMethod.unverified,
+        });
+      } catch {
+        await client.query("ROLLBACK");
+        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Session unavailable"));
+      } finally {
+        client.release();
+      }
+    },
+  );
+
+  app.post("/v1/parent/credentials/revoke", async (request, reply) => {
+    let principal;
+    try {
+      principal = await requireParentPrincipal(request, reply, { allowRevokedCredential: true });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        return;
+      }
+      throw err;
+    }
+
+    const auth = request.headers.authorization;
+    const bearer = auth?.match(/^Bearer\s+(\S+)$/i);
+    const wspToken = bearer?.[1];
+    if (!wspToken?.toLowerCase().startsWith("wsp_")) {
+      void reply
+        .status(400)
+        .send(errorBody(ApiErrorCode.validation, "Revoke requires a wsp_ parent token"));
       return;
     }
 
     const raw = request.body;
-    if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
-      void reply.status(400).send(errorBody(ApiErrorCode.validation, "Request body must be a JSON object"));
-      return;
-    }
-    const code = (raw as { code?: unknown }).code;
-    if (typeof code !== "string" || !code.trim()) {
-      void reply.status(400).send(errorBody(ApiErrorCode.validation, "code is required"));
-      return;
+    let revokeAll = false;
+    if (raw != null) {
+      if (typeof raw !== "object" || Array.isArray(raw)) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "Request body must be a JSON object"));
+        return;
+      }
+      const all = (raw as { all?: unknown }).all;
+      if (all !== undefined && typeof all !== "boolean") {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "all must be a boolean when present"));
+        return;
+      }
+      revokeAll = all === true;
     }
 
-    const codeHash = hashLinkCode(code);
     const pool = getPool();
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
+    const tokenHash = createHash("sha256").update(wspToken).digest("hex");
 
-      const claimed = await client.query<{
-        id: string;
-        household_id: string;
-      }>(
-        `UPDATE household_link_codes
-         SET used_at = now()
-         WHERE code_hash = $1
-           AND used_at IS NULL
-           AND revoked_at IS NULL
-           AND expires_at > now()
-         RETURNING id::text, household_id::text`,
-        [codeHash],
+    if (revokeAll) {
+      await pool.query(
+        `UPDATE parent_credentials
+         SET revoked_at = COALESCE(revoked_at, now())
+         WHERE parent_account_id = $1::uuid
+           AND revoked_at IS NULL`,
+        [principal.parentAccountId],
       );
-      const linkRow = claimed.rows[0];
-      if (!linkRow) {
-        await client.query("ROLLBACK");
-        sendInvalidLinkCode(reply);
-        return;
-      }
-
-      const parentRow = await client.query<{ id: string }>(
-        `INSERT INTO parent_accounts (household_id, consent_method, consent_verified_at)
-         VALUES ($1::uuid, $2, NULL)
-         RETURNING id::text`,
-        [linkRow.household_id, ConsentMethod.unverified],
+    } else {
+      await pool.query(
+        `UPDATE parent_credentials
+         SET revoked_at = COALESCE(revoked_at, now())
+         WHERE token_hash = $1
+           AND parent_account_id = $2::uuid
+           AND revoked_at IS NULL`,
+        [tokenHash, principal.parentAccountId],
       );
-      const parentAccountId = parentRow.rows[0]?.id;
-      if (!parentAccountId) {
-        await client.query("ROLLBACK");
-        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Session unavailable"));
-        return;
-      }
-
-      const { token, tokenHash } = mintParentToken();
-      await client.query(
-        `INSERT INTO parent_credentials (parent_account_id, token_hash)
-         VALUES ($1::uuid, $2)`,
-        [parentAccountId, tokenHash],
-      );
-
-      await client.query("COMMIT");
-      void reply.status(201).send({
-        parent_token: token,
-        parent_account_id: parentAccountId,
-        household_id: linkRow.household_id,
-        consent_method: ConsentMethod.unverified,
-      });
-    } catch {
-      await client.query("ROLLBACK");
-      void reply.status(503).send(errorBody(ApiErrorCode.internal, "Session unavailable"));
-    } finally {
-      client.release();
     }
+
+    void reply.status(204).send();
   });
 
   app.post("/v1/parent/approvals/:requestId/approve", async (request, reply) => {

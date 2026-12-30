@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { Pool } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../src/app.js";
 import { ConsentMethod, isCoppaVerifiedConsent } from "../internal/privacy/parentConsent.js";
@@ -361,7 +361,7 @@ describe("parent link, session, consent gate (integration)", () => {
     expect(results.filter((r) => r.statusCode === 401)).toHaveLength(1);
   });
 
-  it("device token cannot access parent routes; wsp token works until revoked", async () => {
+  it("device token cannot access parent routes; wsp token works until revoked via API", async () => {
     if (skip) return;
     setAllowUnverifiedU13Consent(true);
     const kid = await claimUnder13("Route Guard Kid");
@@ -382,16 +382,132 @@ describe("parent link, session, consent gate (integration)", () => {
     });
     expect(parentOk.statusCode).toBe(501);
 
-    const tokenHash = (
-      await import("node:crypto")
-    ).createHash("sha256").update(wsp).digest("hex");
-    await pool.query(`UPDATE parent_credentials SET revoked_at = now() WHERE token_hash = $1`, [tokenHash]);
+    const revoke = await app.inject({
+      method: "POST",
+      url: "/v1/parent/credentials/revoke",
+      headers: { authorization: `Bearer ${wsp}` },
+    });
+    expect(revoke.statusCode).toBe(204);
+    const revokeAgain = await app.inject({
+      method: "POST",
+      url: "/v1/parent/credentials/revoke",
+      headers: { authorization: `Bearer ${wsp}` },
+    });
+    expect(revokeAgain.statusCode).toBe(204);
+
     const revoked = await app.inject({
       method: "GET",
       url: "/v1/parent/settings",
       headers: { authorization: `Bearer ${wsp}` },
     });
     expect(revoked.statusCode).toBe(401);
+  });
+
+  it("revoke with all:true revokes every credential on the parent account", async () => {
+    if (skip) return;
+    setAllowUnverifiedU13Consent(true);
+    const kid = await claimUnder13("Revoke All Creds");
+    const session = await selfLinkParent(kid.device_token);
+    const { parent_token: wsp, parent_account_id: parentId } = session.json() as {
+      parent_token: string;
+      parent_account_id: string;
+    };
+    const { mintParentToken } = await import("../src/auth/parentToken.js");
+    const second = mintParentToken();
+    await pool.query(
+      `INSERT INTO parent_credentials (parent_account_id, token_hash) VALUES ($1::uuid, $2)`,
+      [parentId, second.tokenHash],
+    );
+
+    const revokeAll = await app.inject({
+      method: "POST",
+      url: "/v1/parent/credentials/revoke",
+      headers: { authorization: `Bearer ${wsp}` },
+      payload: { all: true },
+    });
+    expect(revokeAll.statusCode).toBe(204);
+
+    const stillLive = await pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM parent_credentials
+       WHERE parent_account_id = $1::uuid AND revoked_at IS NULL`,
+      [parentId],
+    );
+    expect(stillLive.rows[0]?.count).toBe("0");
+
+    const secondDenied = await app.inject({
+      method: "GET",
+      url: "/v1/parent/settings",
+      headers: { authorization: `Bearer ${second.token}` },
+    });
+    expect(secondDenied.statusCode).toBe(401);
+  });
+
+  it("rate-limits parent session and link-code routes without affecting bootstrap", async () => {
+    if (skip) return;
+    const prevEnable = process.env.ENABLE_RATE_LIMITS_IN_TEST;
+    const prevSessionMax = process.env.PARENT_SESSION_RATE_LIMIT_MAX;
+    const prevLinkMax = process.env.PARENT_LINK_CODE_RATE_LIMIT_MAX;
+    const prevLinkDeviceMax = process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_MAX;
+    process.env.ENABLE_RATE_LIMITS_IN_TEST = "1";
+    process.env.PARENT_SESSION_RATE_LIMIT_MAX = "2";
+    process.env.PARENT_LINK_CODE_RATE_LIMIT_MAX = "2";
+    process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_MAX = "2";
+    vi.resetModules();
+    const { resetParentLinkCodeDeviceRateLimitBucketsForTest } = await import(
+      "../src/middleware/parentLinkCodeRateLimit.js"
+    );
+    const { buildApp: buildFresh } = await import("../src/app.js");
+    const limitedApp = await buildFresh();
+
+    try {
+      setAllowUnverifiedU13Consent(true);
+      resetParentLinkCodeDeviceRateLimitBucketsForTest();
+      const kid = await claimUnder13(`Rate Parent ${randomUUID().slice(0, 8)}`);
+      for (let i = 0; i < 2; i++) {
+        const ok = await limitedApp.inject({
+          method: "POST",
+          url: "/v1/households/me/parent-link-code",
+          headers: { authorization: `Bearer ${kid.device_token}` },
+        });
+        expect(ok.statusCode).toBe(201);
+      }
+      const linkLimited = await limitedApp.inject({
+        method: "POST",
+        url: "/v1/households/me/parent-link-code",
+        headers: { authorization: `Bearer ${kid.device_token}` },
+      });
+      expect(linkLimited.statusCode).toBe(429);
+      expect((linkLimited.json() as { code: string }).code).toBe("rate_limited");
+
+      for (let i = 0; i < 2; i++) {
+        const sessionAttempt = await limitedApp.inject({
+          method: "POST",
+          url: "/v1/parent/session",
+          payload: { code: "NOTAREAL00" },
+        });
+        expect(sessionAttempt.statusCode).toBe(401);
+      }
+      const sessionLimited = await limitedApp.inject({
+        method: "POST",
+        url: "/v1/parent/session",
+        payload: { code: "NOTAREAL01" },
+      });
+      expect(sessionLimited.statusCode).toBe(429);
+
+      const bootstrap = await limitedApp.inject({ method: "GET", url: "/v1/bootstrap" });
+      expect(bootstrap.statusCode).toBe(200);
+    } finally {
+      await limitedApp.close();
+      if (prevEnable === undefined) delete process.env.ENABLE_RATE_LIMITS_IN_TEST;
+      else process.env.ENABLE_RATE_LIMITS_IN_TEST = prevEnable;
+      if (prevSessionMax === undefined) delete process.env.PARENT_SESSION_RATE_LIMIT_MAX;
+      else process.env.PARENT_SESSION_RATE_LIMIT_MAX = prevSessionMax;
+      if (prevLinkMax === undefined) delete process.env.PARENT_LINK_CODE_RATE_LIMIT_MAX;
+      else process.env.PARENT_LINK_CODE_RATE_LIMIT_MAX = prevLinkMax;
+      if (prevLinkDeviceMax === undefined) delete process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_MAX;
+      else process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_MAX = prevLinkDeviceMax;
+      vi.resetModules();
+    }
   });
 
   it("rejects stub parent bearer when NODE_ENV is production", async () => {
