@@ -67,6 +67,13 @@ describe("validatePrivateGroupName", () => {
     expect(validatePrivateGroupName("x.test").ok).toBe(false);
     expect(validatePrivateGroupName("mr.will").ok).toBe(false);
     expect(validatePrivateGroupName("will dot ly").ok).toBe(false);
+    expect(validatePrivateGroupName("bob.l y").ok).toBe(false);
+    expect(validatePrivateGroupName("evil.c o").ok).toBe(false);
+    expect(validatePrivateGroupName("Mr. bob.l y").ok).toBe(false);
+    expect(validatePrivateGroupName("Will bob.l y").ok).toBe(false);
+    expect(validatePrivateGroupName("sam.b e").ok).toBe(false);
+    expect(validatePrivateGroupName("bobdotly").ok).toBe(false);
+    expect(validatePrivateGroupName("bob dotly").ok).toBe(false);
   });
 
   it("accepts initials followed by a spaced surname", () => {
