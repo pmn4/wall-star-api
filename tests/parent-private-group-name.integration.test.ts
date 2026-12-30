@@ -503,4 +503,76 @@ describe("parent private group display name (integration)", () => {
     });
     expect(kidGet.statusCode).toBe(403);
   });
+
+  it("consent revoke clears private group names for every player in the household when the household has two linked parents", async () => {
+    if (skip) {
+      return;
+    }
+    const kid = await claimTeen(`House ${randomUUID().slice(0, 6)}`);
+    const siblingId = randomUUID();
+    await pool.query(
+      `INSERT INTO player_profiles (id, household_id, display_name, is_under_13)
+       VALUES ($1::uuid, $2::uuid, 'Sibling Player', false)`,
+      [siblingId, kid.household_id],
+    );
+
+    const { parentToken: parentOneToken } = await insertParentWithWspToken(pool, kid.household_id, {
+      coppaVerified: true,
+      displayName: "Parent One",
+    });
+    const { parentAccountId: parentTwoId } = await insertParentWithWspToken(pool, kid.household_id, {
+      coppaVerified: true,
+      displayName: "Parent Two",
+    });
+
+    await patchPrivateGroupName(parentOneToken, kid.player_profile_id, {
+      private_group_name_visible: true,
+      private_group_name: "KidLabel",
+    });
+    await patchPrivateGroupName(parentOneToken, siblingId, {
+      private_group_name_visible: true,
+      private_group_name: "SiblingLbl",
+    });
+
+    const revokeToken = `rvk-${randomUUID()}`;
+    await pool.query(
+      `INSERT INTO parent_consent_requests (
+         household_id, parent_account_id, channel, destination,
+         code_hash, link_token_hash, revoke_token_hash, expires_at, confirmed_at
+       ) VALUES ($1::uuid, $2::uuid, 'email', 'second@example.test', $3, $4, $5, now() + interval '1 day', now())`,
+      [
+        kid.household_id,
+        parentTwoId,
+        hashConsentCode("000002"),
+        hashConsentLinkToken("second-parent-link"),
+        hashConsentRevokeToken(revokeToken),
+      ],
+    );
+
+    const revoke = await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/revoke",
+      payload: { revoke_token: revokeToken },
+    });
+    expect(revoke.statusCode).toBe(200);
+
+    const rows = await pool.query<{
+      id: string;
+      private_group_name: string | null;
+      private_group_name_source: string | null;
+      private_group_name_visible: boolean;
+    }>(
+      `SELECT id::text, private_group_name, private_group_name_source, private_group_name_visible
+       FROM player_profiles
+       WHERE household_id = $1::uuid
+       ORDER BY id`,
+      [kid.household_id],
+    );
+    expect(rows.rows.length).toBeGreaterThanOrEqual(2);
+    for (const row of rows.rows) {
+      expect(row.private_group_name_visible).toBe(false);
+      expect(row.private_group_name).toBeNull();
+      expect(row.private_group_name_source).toBeNull();
+    }
+  });
 });

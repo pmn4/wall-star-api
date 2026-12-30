@@ -223,7 +223,7 @@ export async function registerPrivateGroupNameRoutes(app: FastifyInstance): Prom
   });
 }
 
-/** Used by consent revoke: wipe names for the household tied to a parent account. */
+/** Used by consent revoke: wipe names for every player in the parent account's household. */
 export async function clearPrivateGroupNamesForParentAccount(
   pool: import("pg").Pool | import("pg").PoolClient,
   parentAccountId: string,
