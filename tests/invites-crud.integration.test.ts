@@ -221,7 +221,7 @@ describe("invite list/create + privacy (integration)", () => {
     }
     const pool = getPool();
     const host = await teenClaim("Test Legacy Alias Host");
-    const code = `LEG${randomUUID().replace(/-/g, "").slice(0, 5).toUpperCase()}`;
+    const code = `LEG${randomUUID().replace(/-/g, "").toUpperCase()}`;
     await pool.query(
       `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
       [host.household_id],
@@ -366,7 +366,7 @@ describe("invite list/create + privacy (integration)", () => {
     const fixed = new Date("2026-08-15T18:30:00.000Z");
     vi.setSystemTime(fixed);
     const pool = getPool();
-    const code = `EXPIR${randomUUID().replace(/-/g, "").slice(0, 3).toUpperCase()}`;
+    const code = `EXPIR${randomUUID().replace(/-/g, "").toUpperCase()}`;
     const host = await teenClaim("Test Expiry Boundary");
     await pool.query(
       `INSERT INTO invites (code, household_id, community_id, max_uses, expires_at, created_by_player_profile_id)
@@ -383,7 +383,7 @@ describe("invite list/create + privacy (integration)", () => {
       return;
     }
     const pool = getPool();
-    const code = `TSTMAX${randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase()}`;
+    const code = `TSTMAX${randomUUID().replace(/-/g, "").toUpperCase()}`;
     const host = await teenClaim("Test Resolve Exhausted");
     await pool.query(
       `INSERT INTO invites (code, household_id, community_id, max_uses, use_count, created_by_player_profile_id)
