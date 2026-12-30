@@ -126,9 +126,25 @@ describe("invite list/create + privacy (integration)", () => {
     const pool = getPool();
     const blocker = await teenClaim(`Blocker ${randomUUID().slice(0, 6)}`);
     const inviter = await teenClaim(`Inviter ${randomUUID().slice(0, 6)}`);
-    const suffix = 5000 + Math.floor(Math.random() * 4000);
-    const collision = `Bolt${suffix}`;
-    const unique = `Bolt${suffix + 1}`;
+    let collision = "";
+    let unique = "";
+    for (let probe = 0; probe < 64; probe++) {
+      const suffix = 1000 + Math.floor(Math.random() * 8000);
+      const candidate = `Bolt${suffix}`;
+      const alternate = `Bolt${suffix + 1}`;
+      const taken = await pool.query<{ ok: number }>(
+        `SELECT 1 AS ok FROM player_game_leaderboard_names
+         WHERE game_id = $1::uuid AND display_name = ANY($2::text[])
+         LIMIT 1`,
+        [GAME_BEAT_THE_CLOCK_ID, [candidate, alternate]],
+      );
+      if ((taken.rowCount ?? 0) === 0) {
+        collision = candidate;
+        unique = alternate;
+        break;
+      }
+    }
+    expect(collision).not.toBe("");
     await pool.query(
       `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
        VALUES ($1::uuid, $2::uuid, $3, 'generated')`,
