@@ -11,6 +11,8 @@ export const ConsentMethod = {
   knowledgeBasedVerified: "knowledge_based_verified",
   emailPlus: "email_plus",
   textPlus: "text_plus",
+  /** Parent withdrew VPC via follow-up revoke; never satisfies the under-13 gate. */
+  revoked: "revoked",
 } as const;
 
 export type ConsentMethodValue = (typeof ConsentMethod)[keyof typeof ConsentMethod];

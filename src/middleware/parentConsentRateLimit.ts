@@ -10,6 +10,40 @@ type Bucket = { count: number; resetAt: number };
 
 const parentBuckets = new Map<string, Bucket>();
 
+function maxParentBuckets(): number {
+  return Number(
+    process.env.PARENT_CONSENT_START_PARENT_BUCKET_MAX ??
+      String(config.rateLimit.parentConsentStartParentBucketMax),
+  );
+}
+
+function evictExpiredParentBuckets(now: number): void {
+  for (const [key, bucket] of parentBuckets) {
+    if (now >= bucket.resetAt) {
+      parentBuckets.delete(key);
+    }
+  }
+}
+
+/** Drop oldest entries until there is room for a new key; never evict `reservedKey`. */
+function evictOldestParentBucketsUntilUnderCap(reservedKey: string): void {
+  const cap = maxParentBuckets();
+  while (parentBuckets.size >= cap) {
+    let deleted = false;
+    for (const key of parentBuckets.keys()) {
+      if (key === reservedKey) {
+        continue;
+      }
+      parentBuckets.delete(key);
+      deleted = true;
+      break;
+    }
+    if (!deleted) {
+      break;
+    }
+  }
+}
+
 function windowMsFromSpec(spec: string): number {
   const minute = spec.match(/^(\d+)\s*minute/);
   if (minute) {
@@ -40,8 +74,13 @@ export async function parentConsentStartParentRateLimitPreHandler(
   const { max, timeWindow } = parentConsentStartRateLimitByParent();
   const windowMs = windowMsFromSpec(timeWindow);
   const now = Date.now();
+  evictExpiredParentBuckets(now);
   let bucket = parentBuckets.get(key);
+  const isNewKey = !bucket;
   if (!bucket || now >= bucket.resetAt) {
+    if (isNewKey) {
+      evictOldestParentBucketsUntilUnderCap(key);
+    }
     bucket = { count: 0, resetAt: now + windowMs };
     parentBuckets.set(key, bucket);
   }
@@ -60,4 +99,23 @@ export function resetParentConsentRateLimitBucketsForTest(): void {
     return;
   }
   parentBuckets.clear();
+}
+
+/** Test-only: observe map size (parity with parent link-code limiter tests). */
+export function parentConsentStartParentRateLimitBucketCountForTest(): number {
+  if (config.nodeEnv !== "test") {
+    return 0;
+  }
+  return parentBuckets.size;
+}
+
+/** Test-only: mark every bucket expired so the next request sweeps them. */
+export function expireAllParentConsentStartParentRateLimitBucketsForTest(): void {
+  if (config.nodeEnv !== "test") {
+    return;
+  }
+  const now = Date.now();
+  for (const bucket of parentBuckets.values()) {
+    bucket.resetAt = now - 1;
+  }
 }

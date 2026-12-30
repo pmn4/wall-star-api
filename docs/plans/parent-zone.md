@@ -113,3 +113,5 @@ The parent app reports **18+** via Apple’s Declared Age Range (`adult_signal.s
 Real email and SMS require a provider (costs money). Engineering ships a **disabled** sender by default (`503 consent_delivery_unavailable` on start) and an in-memory sender for tests (`CONSENT_MESSAGE_SENDER=memory`). **Do not sign up** for ESP/SMS vendors in this repo without an explicit owner decision.
 
 Stub / self-link `unverified` consent remains behind `ALLOW_UNVERIFIED_U13_CONSENT` for invite-only v0 only.
+
+`POST /v1/parent/credentials/revoke` invalidates parent bearer tokens only; it does **not** change `parent_accounts.consent_method` or withdraw VPC.

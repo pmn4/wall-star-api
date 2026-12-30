@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 
+import { config } from "../config.js";
 import { consentFollowupDelayMs } from "../config/consentFollowup.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
@@ -15,6 +16,7 @@ import { validateConsentDestination } from "../../internal/privacy/consentDestin
 import type { ConsentMessageSender } from "../../internal/privacy/consentMessageSender.js";
 import { ConsentMethod } from "../../internal/privacy/parentConsent.js";
 import { requireParentPrincipal } from "../../internal/privacy/parentRouteGuard.js";
+import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
 import { parentConsentStartParentRateLimitPreHandler } from "../middleware/parentConsentRateLimit.js";
 import { parentConsentStartRateLimitByIp } from "../middleware/publicRateLimit.js";
 
@@ -39,6 +41,13 @@ function parseAdultSignal(raw: unknown): { ok: true } | { ok: false; message: st
 
 function consentMethodForChannel(channel: "email" | "sms"): typeof ConsentMethod.emailPlus | typeof ConsentMethod.textPlus {
   return channel === "email" ? ConsentMethod.emailPlus : ConsentMethod.textPlus;
+}
+
+function parentConsentConfirmMaxAttempts(): number {
+  return Number(
+    process.env.PARENT_CONSENT_CONFIRM_MAX_ATTEMPTS ??
+      String(config.rateLimit.parentConsentConfirmMaxAttempts),
+  );
 }
 
 export function registerParentConsentRoutes(
@@ -263,6 +272,53 @@ export function registerParentConsentRoutes(
             void reply.status(409).send(errorBody(ApiErrorCode.conflict, "Consent request already confirmed"));
             return;
           }
+
+          if (parentAccountId) {
+            const maxAttempts = parentConsentConfirmMaxAttempts();
+            const activePending = await client.query<{ id: string; confirm_failed_attempts: number }>(
+              `SELECT id::text, confirm_failed_attempts
+               FROM parent_consent_requests
+               WHERE parent_account_id = $1::uuid
+                 AND expires_at > $2::timestamptz
+                 AND confirmed_at IS NULL
+                 AND revoked_at IS NULL
+               ORDER BY created_at DESC
+               LIMIT 1
+               FOR UPDATE`,
+              [parentAccountId, now],
+            );
+            const pendingRow = activePending.rows[0];
+            if (pendingRow) {
+              const nextFailures = pendingRow.confirm_failed_attempts + 1;
+              if (nextFailures >= maxAttempts) {
+                await client.query(
+                  `UPDATE parent_consent_requests
+                   SET revoked_at = $2::timestamptz, confirm_failed_attempts = $3
+                   WHERE id = $1::uuid`,
+                  [pendingRow.id, now, nextFailures],
+                );
+                await client.query("COMMIT");
+                void reply
+                  .status(403)
+                  .send(
+                    errorBody(
+                      ApiErrorCode.consentConfirmExhausted,
+                      "Too many incorrect codes; start consent again from the parent app",
+                    ),
+                  );
+                return;
+              }
+              await client.query(
+                `UPDATE parent_consent_requests SET confirm_failed_attempts = $2 WHERE id = $1::uuid`,
+                [pendingRow.id, nextFailures],
+              );
+              await client.query("COMMIT");
+              void reply
+                .status(401)
+                .send(errorBody(ApiErrorCode.unauthorized, "Invalid or expired consent request"));
+              return;
+            }
+          }
         }
         await client.query("ROLLBACK");
         void reply.status(401).send(errorBody(ApiErrorCode.unauthorized, "Invalid or expired consent request"));
@@ -285,7 +341,7 @@ export function registerParentConsentRoutes(
 
       await client.query(
         `UPDATE parent_accounts
-         SET consent_method = $2, consent_verified_at = $3::timestamptz
+         SET consent_method = $2, consent_verified_at = $3::timestamptz, consent_revoked_at = NULL
          WHERE id = $1::uuid`,
         [row.parent_account_id, method, now],
       );
@@ -343,14 +399,15 @@ export function registerParentConsentRoutes(
         );
         await client.query(
           `UPDATE parent_accounts
-           SET consent_method = $2, consent_verified_at = NULL
+           SET consent_method = $2, consent_verified_at = NULL, consent_revoked_at = $3::timestamptz
            WHERE id = $1::uuid`,
-          [row.parent_account_id, ConsentMethod.unverified],
+          [row.parent_account_id, ConsentMethod.revoked, now],
         );
       }
 
       await client.query("COMMIT");
-      void reply.send({ revoked: true, consent_method: ConsentMethod.unverified });
+      clearLobbyStatsCache();
+      void reply.send({ revoked: true, consent_method: ConsentMethod.revoked });
     } catch {
       await client.query("ROLLBACK");
       void reply.status(503).send(errorBody(ApiErrorCode.internal, "Consent revoke unavailable"));
