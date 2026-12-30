@@ -43,6 +43,16 @@ export const config = {
     /** GET resolve / POST retry on invites (per client IP). */
     invitePublicReadMax: Number(process.env.INVITE_PUBLIC_READ_RATE_LIMIT_MAX ?? "120"),
     invitePublicReadWindow: process.env.INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** POST /v1/parent/session (per client IP). */
+    parentSessionMax: Number(process.env.PARENT_SESSION_RATE_LIMIT_MAX ?? "10"),
+    parentSessionWindow: process.env.PARENT_SESSION_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** POST /v1/households/me/parent-link-code (per client IP). */
+    parentLinkCodeMax: Number(process.env.PARENT_LINK_CODE_RATE_LIMIT_MAX ?? "5"),
+    parentLinkCodeWindow: process.env.PARENT_LINK_CODE_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** POST /v1/households/me/parent-link-code (per device token hash). */
+    parentLinkCodeDeviceMax: Number(process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_MAX ?? "5"),
+    parentLinkCodeDeviceWindow:
+      process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_WINDOW ?? "1 minute",
   },
   admin: {
     cookieName: "wallstar_admin_session",

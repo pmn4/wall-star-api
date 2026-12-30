@@ -95,11 +95,49 @@ Video never uploads — no multipart media in `ROUTES.md`. `POST /v1/sets` store
 
 | | |
 |--|--|
-| **Method** | Require a parent, in connection with a **monetary transaction**, to use a credit card, debit card, or other online payment system that provides **notification of each discrete transaction to the primary account holder**, plus COPPA direct notice — see [16 CFR § 312.5(b)(2)(ii)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). |
-| **Example vendor** | [PRIVO Verifiable Parental Consent](https://www.privo.com/verifiable-parental-consent) (FTC-approved COPPA Safe Harbor; documents credit-card and ID-proofing flows). |
+| **Method** | Require a parent, in connection with a **transaction**, to use a credit card, debit card, or other online payment system that provides **notification of each discrete transaction to the primary account holder**, plus COPPA direct notice — see [16 CFR § 312.5(b)(2)(ii)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). |
+| **Example vendor** | [PRIVO Verifiable Parental Consent](https://www.privo.com/verifiable-parental-consent) (FTC-approved COPPA Safe Harbor; lists VPC with ID proofing on the page fetched for this doc). |
 | **Per-check cost** | **Unknown** for per-consent pricing — PRIVO states pricing is quote-based (“cost per user acquisition” or annual license); see [PRIVO help: What does it cost?](https://help.privo.com/knowledge/what-does-it-cost). PRIVO’s 2026 readiness blog cites broad **program** ranges ($10K–$50K+/year for startups/SMBs), not per-check: [2026 Readiness guide](https://www.privo.com/blog/2026-readiness). |
 | **Setup effort** | Medium: API integration + COPPA notice copy + webhook/callback handler; no ID images or PAN storage in Wall Star — store only `consent_method`, `consent_verified_at`, and a vendor reference id when the VPC callback succeeds. |
 | **Integration shape** | Hosted parent flow or redirect from PRIVO (or similar); server-to-server webhook on success → call `consentMethodForSuccessfulVerification` → write `payment_card_verified` + timestamp + vendor reference. |
+
+### Self-run card-transaction check via Stripe
+
+**(a) Flow**
+
+1. Parent completes COPPA direct notice in the Wall Star parent experience.
+2. Parent enters a card through [Stripe Checkout](https://stripe.com/pricing) or [Stripe Elements](https://docs.stripe.com/payments/accept-a-payment) (hosted UI or PCI-scoped Elements — Wall Star never stores PAN).
+3. Server creates a small **PaymentIntent** charge (e.g. $0.50–$1.00), then refunds it after success.
+4. On `payment_intent.succeeded` (and after refund is initiated), mark the household verified: `consent_method = payment_card_verified`, `consent_verified_at = now()`, store only the Stripe PaymentIntent or Charge id as the vendor reference. No card number, CVV, or full track data in Wall Star’s database.
+
+**(b) Per-check cost (US card pricing, sources fetched 2026-12-30)**
+
+Stripe’s US **Payments** pricing page states **2.9% + $0.30 per successful transaction for domestic cards** ([Stripe Pricing](https://stripe.com/pricing)).
+
+Stripe’s refund documentation states that for card and most other payment methods there is **no separate refund fee**, but **“The payment processing … costs from the original transaction are not returned”** ([Refund and cancel payments](https://docs.stripe.com/refunds)).
+
+| Charge | Card fee (2.9% + $0.30) | Net fee if full refund (processing not returned) |
+|--------|-------------------------|-----------------------------------------------------|
+| $0.50 | $0.0145 + $0.30 = **$0.3145** | **~$0.31** per verification attempt |
+| $1.00 | $0.029 + $0.30 = **$0.329** | **~$0.33** per verification attempt |
+
+Whether the primary account holder receives a **discrete transaction notification** for a charge that is immediately refunded is **unknown** from the pages fetched here — depends on issuer and timing of refund/reversal. Stripe notes some refunds appear as **reversals** instead of separate credits ([Refund and cancel payments](https://docs.stripe.com/refunds)); issuer notice behavior is not specified on Stripe’s pricing or refund pages.
+
+**(c) Build effort (rough)**
+
+**Medium–high** vs a PRIVO hosted VPC: owner-owned Stripe account; `STRIPE_SECRET_KEY` (and publishable key for client); parent-facing payment UI; server route to create PaymentIntent; **webhook endpoint** with signature verification (`stripe.webhooks.constructEvent`); refund API call on success; persistence hook through `consentMethodForSuccessfulVerification` → update `parent_accounts`; tests with Stripe test cards and webhook fixtures. No PRIVO contract or per-program annual quote, but **ongoing per-attempt card fees** (~$0.31–$0.33 at $0.50–$1.00 with cited US pricing).
+
+**(d) 16 CFR § 312.5(b)(2) — rule text and assessment**
+
+From [16 CFR Part 312](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312), parental consent methods that satisfy § 312.5(b)(1) **include** (among others):
+
+> **(ii)** Requiring a parent, **in connection with a transaction**, to use a credit card, debit card, or other online payment system that provides **notification of each discrete transaction to the primary account holder**;
+
+(Quoted from § 312.5(b)(2)(ii) on the eCFR page fetched for this doc.)
+
+**Assessment (engineering opinion only — legal judgment for Patrick and counsel):** A small charge that is **immediately refunded** might still be a “transaction,” but whether it satisfies “**in connection with a** transaction” in the sense Congress and the FTC intended, and whether the issuer’s notice to the **primary account holder** is adequate when the charge is reversed quickly, is **uncertain**. Self-run Stripe does not remove the need for COPPA direct notice content, retention limits, and a defensible record that the person paying is the parent. **Do not treat this subsection as legal clearance.**
+
+**Stripe vs PRIVO (cost and effort only):** For invite-scale volume, **Stripe self-serve** is likely **lower cash cost per check** (~$0.31–$0.33 at cited rates) and **more control** over UX than PRIVO’s quote-based program pricing ([PRIVO help: What does it cost?](https://help.privo.com/knowledge/what-does-it-cost); [2026 Readiness guide](https://www.privo.com/blog/2026-readiness)). PRIVO may bundle **Safe Harbor** program benefits and hosted compliance workflows that Stripe does not provide. **Legal uncertainty** on refund-only micro-charges favors getting counsel’s view before production VPC.
 
 ### Why “email plus” does not fit Wall Star
 

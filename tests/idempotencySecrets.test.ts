@@ -25,4 +25,12 @@ describe("responsePayloadContainsSecrets", () => {
     expect(responsePayloadContainsSecrets({ meta: { device_token: "raw_install_token_value" } })).toBe(true);
     expect(responsePayloadContainsSecrets({ invite_code: "WOLVES99" })).toBe(true);
   });
+
+  it("flags parent_token and serialized wsp_ bearer patterns", () => {
+    expect(
+      responsePayloadContainsSecrets({ parent_token: "wsp_abcdefghijklmnopqrstuvwxyz" }),
+    ).toBe(true);
+    expect(responsePayloadContainsSecrets("issued wsp_abcdefghijklmnopqrstuvwxyz")).toBe(true);
+    expect(responsePayloadContainsSecrets({ parent_account_id: "uuid-only" })).toBe(false);
+  });
 });
