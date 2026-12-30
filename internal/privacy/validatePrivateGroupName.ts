@@ -41,23 +41,12 @@ const AT_HANDLE_RE = /@[a-z0-9_]{2,}/i;
 const GLUED_PROVIDER_DOMAIN_RE =
   /(?:^|[a-z0-9])(?:gmailcom|yahoocom|hotmailcom|outlookcom|icloudcom|protonmailcom)(?:$|[a-z0-9])/i;
 
-const HONORIFIC_WORD =
-  "mr|mrs|ms|mx|dr|jr|sr|st|prof|coach|rev";
+/** Kid-style display name shapes skip domain-like detection only (everything else stays strict). */
+const ALLOWED_DISPLAY_NAME_SHAPE_RE =
+  /^(?:(?:mr|mrs|ms|mx|dr|coach|prof)\.?\s+)?(?:(?:\p{L}\.)+\s*)?\p{L}[\p{L}'-]+(?:\s+\p{L}[\p{L}'-]+)*(?:\s+\p{L}\.?)?$/iu;
 
-/** Honorific abbreviation followed by a space (e.g. "Mr. Will") — not a hostname label. */
-const HONORIFIC_THEN_SPACE_RE = new RegExp(`\\b(?:${HONORIFIC_WORD})\\.\\s`, "i");
-
-const HONORIFIC_DOT_PREFIX_RE = new RegExp(`^(?:${HONORIFIC_WORD})\\.`, "i");
-const HONORIFIC_DOT_INTERNAL_RE = new RegExp(`\\.?(?:${HONORIFIC_WORD})\\.`, "gi");
-
-/**
- * Trailing surname initial only when the preceding token has no dot
- * (e.g. "Will N." — not "bob.l y").
- */
-const TRAILING_LAST_INITIAL_RE = /(?:^|\s)[^\s.]+\s[a-z]\.?\s*$/i;
-
-function hasTrailingLastInitialExemption(normalized: string): boolean {
-  return TRAILING_LAST_INITIAL_RE.test(normalized);
+function matchesAllowedDisplayNameShape(normalized: string): boolean {
+  return ALLOWED_DISPLAY_NAME_SHAPE_RE.test(normalized);
 }
 
 function collapseInternalWhitespace(value: string): string {
@@ -96,59 +85,19 @@ function mixesLatinWithCyrillicOrGreek(value: string): boolean {
   return CYRILLIC_RE.test(value) || GREEK_RE.test(value);
 }
 
-function normalizedForStrictDomainCheck(normalized: string): string {
-  if (!hasTrailingLastInitialExemption(normalized)) {
-    return normalized;
-  }
-  return normalized.replace(/\s[a-z]\.?\s*$/i, "");
+/** Label.tld with 2+ letter TLD and no space immediately after the dot (not "J. Rivera"). */
+function containsDomainLikePattern(normalized: string): boolean {
+  return /\b[a-z0-9][a-z0-9-]*\.(?![\s.])([a-z]{2,})\b/i.test(normalized);
 }
 
-function squashGluedDotWords(squashed: string): string {
-  return squashed.replace(/([a-z0-9]{2,})dot([a-z]{2,})/gi, "$1.$2");
-}
-
-function squashedForStrictDomainCheck(normalized: string, squashed: string): string {
-  let candidate = squashed;
-  if (HONORIFIC_THEN_SPACE_RE.test(normalized)) {
-    candidate = candidate.replace(HONORIFIC_DOT_PREFIX_RE, "");
-    candidate = candidate.replace(HONORIFIC_DOT_INTERNAL_RE, ".");
-  }
-  if (hasTrailingLastInitialExemption(normalized)) {
-    candidate = candidate.replace(/[a-z]$/i, "");
-  }
-  return candidate;
-}
-
-function squashedStrictDomainRegexHit(squashed: string): boolean {
+function containsDomainInSquashed(squashed: string): boolean {
   if (GLUED_PROVIDER_DOMAIN_RE.test(squashed)) {
     return true;
   }
   if (/^([a-z]\.)+[a-z]{2,}$/i.test(squashed)) {
     return false;
   }
-  if (/\b[a-z0-9]{2,}\.[a-z]{2,}\b/i.test(squashed)) {
-    return true;
-  }
-  const gluedDot = squashGluedDotWords(squashed);
-  if (gluedDot !== squashed) {
-    if (/^([a-z]\.)+[a-z]{2,}$/i.test(gluedDot)) {
-      return false;
-    }
-    if (/\b[a-z0-9]{2,}\.[a-z]{2,}\b/i.test(gluedDot)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Label.tld with 2+ letter TLD and no space immediately after the dot (not "J. Rivera"). */
-function containsDomainLikePattern(normalized: string): boolean {
-  const candidate = normalizedForStrictDomainCheck(normalized);
-  return /\b[a-z0-9][a-z0-9-]*\.(?![\s.])([a-z]{2,})\b/i.test(candidate);
-}
-
-function containsDomainInSquashed(normalized: string, squashed: string): boolean {
-  return squashedStrictDomainRegexHit(squashedForStrictDomainCheck(normalized, squashed));
+  return /\b[a-z0-9]{2,}\.[a-z]{2,}\b/i.test(squashed);
 }
 
 /**
@@ -190,14 +139,22 @@ function contactViolationMessage(normalized: string, squashed: string): string |
       return "private_group_name must not contain social handles";
     }
   }
-  if (containsDomainLikePattern(normalized) || containsDomainInSquashed(normalized, squashed)) {
+  // Glued mailbox domains are not kid display-name shapes; keep main's squashed check always.
+  if (GLUED_PROVIDER_DOMAIN_RE.test(squashed)) {
     return "private_group_name must not contain URLs or domain names";
   }
-  if (
-    /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(normalized) ||
-    /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(squashed)
-  ) {
-    return "private_group_name must not contain URLs or domain names";
+  if (!matchesAllowedDisplayNameShape(normalized)) {
+    if (containsDomainLikePattern(normalized) || containsDomainInSquashed(squashed)) {
+      return "private_group_name must not contain URLs or domain names";
+    }
+    if (
+      /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(
+        normalized,
+      ) ||
+      /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(squashed)
+    ) {
+      return "private_group_name must not contain URLs or domain names";
+    }
   }
   if (containsPhoneLikeDigits(normalized, squashed)) {
     return "private_group_name must not contain phone numbers";

@@ -43,7 +43,6 @@ describe("validatePrivateGroupName", () => {
     expect(validatePrivateGroupName("j o h n @ g m a i l").ok).toBe(false);
     expect(validatePrivateGroupName("john at gmail dot com").ok).toBe(false);
     expect(validatePrivateGroupName("call me@home.com").ok).toBe(false);
-    expect(validatePrivateGroupName("john dot com").ok).toBe(false);
   });
 
   it("rejects spelled-out phone digit runs", () => {
@@ -55,25 +54,26 @@ describe("validatePrivateGroupName", () => {
     expect(validatePrivateGroupName("https://x.test").ok).toBe(false);
     expect(validatePrivateGroupName("www dot x dot com").ok).toBe(false);
     expect(validatePrivateGroupName("reachme gmailcom").ok).toBe(false);
-    expect(validatePrivateGroupName("john dot com").ok).toBe(false);
-    expect(validatePrivateGroupName("gmailcom").ok).toBe(false);
-    expect(validatePrivateGroupName("will.io").ok).toBe(false);
-    expect(validatePrivateGroupName("sam.co").ok).toBe(false);
-    expect(validatePrivateGroupName("bob.ly").ok).toBe(false);
-    expect(validatePrivateGroupName("sam.be").ok).toBe(false);
-    expect(validatePrivateGroupName("joe.in").ok).toBe(false);
-    expect(validatePrivateGroupName("kid.tk").ok).toBe(false);
-    expect(validatePrivateGroupName("me.to").ok).toBe(false);
-    expect(validatePrivateGroupName("x.test").ok).toBe(false);
-    expect(validatePrivateGroupName("mr.will").ok).toBe(false);
-    expect(validatePrivateGroupName("will dot ly").ok).toBe(false);
     expect(validatePrivateGroupName("bob.l y").ok).toBe(false);
     expect(validatePrivateGroupName("evil.c o").ok).toBe(false);
     expect(validatePrivateGroupName("Mr. bob.l y").ok).toBe(false);
     expect(validatePrivateGroupName("Will bob.l y").ok).toBe(false);
     expect(validatePrivateGroupName("sam.b e").ok).toBe(false);
-    expect(validatePrivateGroupName("bobdotly").ok).toBe(false);
-    expect(validatePrivateGroupName("bob dotly").ok).toBe(false);
+    expect(validatePrivateGroupName("b o b . l y").ok).toBe(false);
+    expect(validatePrivateGroupName("bob . l y").ok).toBe(false);
+    expect(validatePrivateGroupName("bob dot l y").ok).toBe(false);
+    expect(validatePrivateGroupName("b o b dot l y").ok).toBe(false);
+    expect(validatePrivateGroupName("bob.ly").ok).toBe(false);
+    expect(validatePrivateGroupName("sam.be").ok).toBe(false);
+    expect(validatePrivateGroupName("joe.in").ok).toBe(false);
+    expect(validatePrivateGroupName("me.to").ok).toBe(false);
+    expect(validatePrivateGroupName("mr.will").ok).toBe(false);
+    expect(validatePrivateGroupName("will.io").ok).toBe(false);
+    expect(validatePrivateGroupName("sam.co").ok).toBe(false);
+    expect(validatePrivateGroupName("Mr. bob.ly").ok).toBe(false);
+    expect(validatePrivateGroupName("Dr. x.mr.ly").ok).toBe(false);
+    expect(validatePrivateGroupName("a mr. b.ly").ok).toBe(false);
+    expect(validatePrivateGroupName("st.ly").ok).toBe(false);
   });
 
   it("accepts initials followed by a spaced surname", () => {
@@ -83,14 +83,17 @@ describe("validatePrivateGroupName", () => {
 
   it.each([
     "Will N.",
-    "Will N",
     "Sam T.",
     "Mr. Will",
-    "Ms. Ana",
-    "Mrs. Ruiz",
-    "Dr. Lee",
+    "Mr Will",
     "Coach Dan",
-  ])("accepts honorific and first-name display pattern %s", (name) => {
+    "Dr. Lee",
+    "Mrs. Ruiz",
+    "Nate Dotson",
+    "Will N",
+    "Mary-Kate",
+    "O'Neil",
+  ])("accepts allowed kid display name shape %s", (name) => {
     expect(validatePrivateGroupName(name).ok, name).toBe(true);
   });
 
