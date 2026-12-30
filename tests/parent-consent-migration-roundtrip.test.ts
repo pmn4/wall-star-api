@@ -2,6 +2,7 @@ import pg from "pg";
 
 import { describe, expect, it } from "vitest";
 
+import { ConsentMethod } from "../internal/privacy/parentConsent.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 import { runMigrations, withIsolatedDatabase } from "./migrationTestDb.js";
 
@@ -32,12 +33,20 @@ describe("parent consent email/text migration roundtrip", () => {
            VALUES ($1::uuid, 'Migration Fixture', 'email_plus', now())`,
           [householdId],
         );
+
+        runMigrations(url, "down 1");
+        runMigrations(url, "down 1");
+
+        const after770Down = await pool.query<{ consent_method: string }>(
+          `SELECT consent_method FROM parent_accounts WHERE household_id = $1::uuid LIMIT 1`,
+          [householdId],
+        );
+        expect(after770Down.rows[0]?.consent_method).toBe(ConsentMethod.unverified);
       } finally {
         await pool.end();
       }
 
-      runMigrations(url, "down 1");
-      runMigrations(url, "up 1");
+      runMigrations(url, "up");
     });
   }, 120_000);
 });

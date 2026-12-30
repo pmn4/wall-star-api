@@ -16,6 +16,7 @@ import { validateConsentDestination } from "../../internal/privacy/consentDestin
 import type { ConsentMessageSender } from "../../internal/privacy/consentMessageSender.js";
 import { ConsentMethod } from "../../internal/privacy/parentConsent.js";
 import { requireParentPrincipal } from "../../internal/privacy/parentRouteGuard.js";
+import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
 import { parentConsentStartParentRateLimitPreHandler } from "../middleware/parentConsentRateLimit.js";
 import { parentConsentStartRateLimitByIp } from "../middleware/publicRateLimit.js";
 
@@ -405,6 +406,7 @@ export function registerParentConsentRoutes(
       }
 
       await client.query("COMMIT");
+      clearLobbyStatsCache();
       void reply.send({ revoked: true, consent_method: ConsentMethod.revoked });
     } catch {
       await client.query("ROLLBACK");

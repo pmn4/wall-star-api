@@ -41,8 +41,12 @@ exports.down = (pgm) => {
   'text_plus'
 )`;
 
-  // Map values the older CHECK cannot hold so downgrade does not fail mid-deploy.
-  pgm.sql(`UPDATE parent_accounts SET consent_method = 'unverified', consent_revoked_at = NULL WHERE consent_method = 'revoked'`);
+  // Never map revoked to unverified (publishable when ALLOW_UNVERIFIED_U13_CONSENT is on).
+  pgm.sql(
+    `UPDATE parent_accounts
+     SET consent_method = 'legacy_stub_unverified', consent_verified_at = NULL, consent_revoked_at = NULL
+     WHERE consent_method = 'revoked'`,
+  );
   pgm.dropColumn("parent_accounts", "consent_revoked_at");
 
   pgm.dropConstraint("parent_accounts", "parent_accounts_consent_method_check");

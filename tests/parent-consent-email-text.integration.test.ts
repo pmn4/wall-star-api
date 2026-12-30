@@ -145,6 +145,58 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     });
   }
 
+  async function expectUnder13MarkerAbsentFromPublicSurfaces(
+    markerReps: number,
+    publicAlias: string,
+    inviteCode?: string,
+  ): Promise<void> {
+    const board = await app.inject({
+      method: "GET",
+      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
+    });
+    expect(
+      (board.json() as { entries: { best_total_reps: number }[] }).entries.some(
+        (e) => e.best_total_reps === markerReps,
+      ),
+    ).toBe(false);
+
+    const feed = await app.inject({ method: "GET", url: `/v1/feed?game_id=${SEED_GAME}&limit=20` });
+    expect(
+      (feed.json() as { items: { set: { rep_count: number } }[] }).items.some(
+        (item) => item.set?.rep_count === markerReps,
+      ),
+    ).toBe(false);
+
+    const communities = await app.inject({ method: "GET", url: "/v1/communities" });
+    const communityBody = communities.json() as {
+      communities: {
+        members?: { leaderboard_display_name: string }[];
+        current_leader?: { leaderboard_display_name: string; rep_count: number } | null;
+      }[];
+    };
+    for (const community of communityBody.communities) {
+      expect(
+        community.members?.some((m) => m.leaderboard_display_name === publicAlias) ?? false,
+      ).toBe(false);
+      if (community.current_leader?.leaderboard_display_name === publicAlias) {
+        expect(community.current_leader.rep_count).not.toBe(markerReps);
+      }
+    }
+
+    const bootstrap = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+    const game = (bootstrap.json() as { catalog: { games: { current_leader?: { rep_count: number; leaderboard_display_name: string } | null }[] } })
+      .catalog.games.find((g) => (g as { client_game_id?: string }).client_game_id === SEED_GAME);
+    expect(game?.current_leader?.rep_count).not.toBe(markerReps);
+    expect(game?.current_leader?.leaderboard_display_name).not.toBe(publicAlias);
+
+    if (inviteCode) {
+      const publicInvite = await app.inject({ method: "GET", url: `/v1/invites/resolve/${inviteCode}` });
+      expect(publicInvite.statusCode).toBe(200);
+      const inviteJson = (publicInvite.json() as { invite: { inviter_name: string | null } }).invite;
+      expect(inviteJson.inviter_name).toBeNull();
+    }
+  }
+
   async function confirmEmailPlus(
     parentToken: string,
     email = "parent@example.com",
@@ -516,11 +568,20 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       method: "GET",
       url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
     });
-    expect(
-      (boardBefore.json() as { entries: { best_total_reps: number }[] }).entries.some(
-        (e) => e.best_total_reps === markerReps,
-      ),
-    ).toBe(true);
+    const kidRow = (boardBefore.json() as { entries: { best_total_reps: number; leaderboard_display_name: string }[] }).entries.find(
+      (e) => e.best_total_reps === markerReps,
+    );
+    expect(kidRow).toBeDefined();
+    const publicAlias = String(kidRow!.leaderboard_display_name);
+
+    const inviteRes = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: { game_id: SEED_GAME, community_id: WOLVES_COMMUNITY_ID },
+    });
+    expect(inviteRes.statusCode).toBe(201);
+    const inviteCode = (inviteRes.json() as { invite: { code: string } }).invite.code;
 
     await sendDueConsentFollowups(pool, getTestConsentMessageSender(), new Date(Date.now() + 86_400_000));
     const revokeToken = getTestConsentMessageSender().followups.at(-1)?.revokeToken;
@@ -530,15 +591,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       payload: { revoke_token: revokeToken },
     });
 
-    const boardAfter = await app.inject({
-      method: "GET",
-      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
-    });
-    expect(
-      (boardAfter.json() as { entries: { best_total_reps: number }[] }).entries.some(
-        (e) => e.best_total_reps === markerReps,
-      ),
-    ).toBe(false);
+    await expectUnder13MarkerAbsentFromPublicSurfaces(markerReps, publicAlias, inviteCode);
   });
 
   it("parent credential revoke does not change household consent_method", async () => {
