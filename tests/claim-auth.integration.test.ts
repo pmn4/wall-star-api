@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
 import { getPool } from "../src/db.js";
+import { insertParentAccountFixture } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 function testClaimSecret(): string {
@@ -462,13 +463,8 @@ describe("claim + device token auth (integration)", () => {
       device_token: string;
     };
 
-    const parentId = randomUUID();
     const pool = getPool();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, claimed.household_id],
-    );
+    const parentId = await insertParentAccountFixture(pool, claimed.household_id);
     const approve = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${claimed.parent_approval_request_id}/approve`,
@@ -666,13 +662,8 @@ describe("claim + device token auth (integration)", () => {
       return;
     }
     const claim = await claimUnder13("Test Parent Stub Gate");
-    const parentId = randomUUID();
     const pool = getPool();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, claim.household_id],
-    );
+    const parentId = await insertParentAccountFixture(pool, claim.household_id);
 
     const prev = process.env.NODE_ENV;
     process.env.NODE_ENV = "staging";
@@ -904,14 +895,9 @@ describe("claim + device token auth (integration)", () => {
     if (skip) {
       return;
     }
-    const parentId = randomUUID();
     const claim = await claimUnder13("Test Malformed Approve Id");
     const pool = getPool();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, claim.household_id],
-    );
+    const parentId = await insertParentAccountFixture(pool, claim.household_id);
     const res = await app.inject({
       method: "POST",
       url: "/v1/parent/approvals/not-a-uuid/approve",
@@ -943,13 +929,8 @@ describe("claim + device token auth (integration)", () => {
     expect(setBody.status).toBe("held_for_parent");
     expect(setBody.idempotent).toBe(false);
 
-    const parentId = randomUUID();
     const pool = getPool();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name)
-       VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-      [parentId, claim.household_id],
-    );
+    const parentId = await insertParentAccountFixture(pool, claim.household_id, { coppaVerified: true });
 
     const approve = await app.inject({
       method: "POST",

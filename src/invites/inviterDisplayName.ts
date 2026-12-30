@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 
+import { playerPassesPublishGateSql } from "../../internal/privacy/canPublishForPlayer.js";
 import {
   isServedAsStoredGeneratedAlias,
   resolveFallbackDisplayNameMapForGame,
@@ -25,6 +26,7 @@ export async function isPlayerPublicInviteVisible(
        AND sr.published_to_leaderboard = true
        AND ps.leaderboard_opt_in = true
        AND COALESCE(pgp.show_on_leaderboard, false) = true
+       AND ${playerPassesPublishGateSql()}
      LIMIT 1`,
     [playerProfileId, gameId],
   );

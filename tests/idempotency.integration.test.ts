@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { getPool } from "../src/db.js";
 import { responsePayloadContainsSecrets } from "../src/middleware/idempotencySecrets.js";
+import { insertParentAccountFixture } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 function idemKey(): string {
@@ -448,13 +449,7 @@ describe("header idempotency cache (integration)", () => {
 
   describe("POST /v1/parent/approvals/:requestId/approve", () => {
     async function parentForHousehold(householdId: string): Promise<string> {
-      const parentId = randomUUID();
-      await getPool().query(
-        `INSERT INTO parent_accounts (id, household_id, display_name)
-         VALUES ($1::uuid, $2::uuid, 'Fixture Parent')`,
-        [parentId, householdId],
-      );
-      return parentId;
+      return insertParentAccountFixture(getPool(), householdId);
     }
 
     it("does not write cache rows; replay without auth returns 401; foreign parent gets 403", async () => {
@@ -515,13 +510,10 @@ describe("header idempotency cache (integration)", () => {
         return;
       }
       const claim = await claimUnder13ForApprove(app);
-      const parentId = randomUUID();
       const key = idemKey();
-      await getPool().query(
-        `INSERT INTO parent_accounts (id, household_id, display_name)
-         VALUES ($1::uuid, $2::uuid, 'Once Parent')`,
-        [parentId, claim.household_id],
-      );
+      const parentId = await insertParentAccountFixture(getPool(), claim.household_id, {
+        displayName: "Once Parent",
+      });
 
       const first = await app.inject({
         method: "POST",

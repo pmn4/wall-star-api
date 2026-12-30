@@ -9,7 +9,7 @@ import {
 } from "../games/leaderboardAlias.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { resolveCommunityRef } from "../communities/resolveCommunity.js";
-import { PUBLIC_FEED_EVENT_FROM_SQL } from "./feedVisibility.js";
+import { publicFeedEventFromSql } from "./feedVisibility.js";
 
 export type FeedReactionCounts = Record<string, number>;
 
@@ -136,7 +136,7 @@ export async function listPublicFeed(
   const whereExtra = filters.length > 0 ? ` AND ${filters.join(" AND ")}` : "";
 
   const totalRes = await pool.query<{ total: string }>(
-    `SELECT COUNT(*)::text AS total ${PUBLIC_FEED_EVENT_FROM_SQL}${whereExtra}`,
+    `SELECT COUNT(*)::text AS total ${publicFeedEventFromSql()}${whereExtra}`,
     params,
   );
   const total = Number(totalRes.rows[0]?.total ?? "0");
@@ -152,7 +152,7 @@ export async function listPublicFeed(
     rep_count: number;
   }>(
     `SELECT fe.id::text, fe.event_type, fe.created_at, gs.game_id::text, fe.player_profile_id::text, sr.rep_count
-     ${PUBLIC_FEED_EVENT_FROM_SQL}${whereExtra}
+     ${publicFeedEventFromSql()}${whereExtra}
      ORDER BY fe.created_at DESC, fe.id DESC
      LIMIT $${limitParam} OFFSET $${offsetParam}`,
     [...params, options.limit, options.offset],

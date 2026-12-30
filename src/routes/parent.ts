@@ -1,9 +1,14 @@
 import type { FastifyInstance } from "fastify";
 
+import { hashLinkCode } from "../auth/linkCode.js";
+import { mintParentToken } from "../auth/parentToken.js";
+import { canPublishForPlayer } from "../../internal/privacy/canPublishForPlayer.js";
 import {
   parseApprovalRequestId,
   requireParentPrincipal,
 } from "../../internal/privacy/parentRouteGuard.js";
+import { ConsentMethod } from "../../internal/privacy/parentConsent.js";
+import { isParentSelfLinkExchangeEnabled } from "../config/allowUnverifiedU13Consent.js";
 import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
 import { awardBadgesForPostedSet } from "../badges/awardBadges.js";
 import { ensureFeedEventForPostedSet } from "../feed/writeFeedEvent.js";
@@ -16,7 +21,89 @@ function isStubParentApproveEnabled(): boolean {
   return env === "development" || env === "test";
 }
 
+function sendInvalidLinkCode(reply: import("fastify").FastifyReply): void {
+  void reply.status(401).send(errorBody(ApiErrorCode.unauthorized, "Invalid or expired link code"));
+}
+
 export async function registerParentRoutes(app: FastifyInstance): Promise<void> {
+  app.post("/v1/parent/session", async (request, reply) => {
+    if (!isParentSelfLinkExchangeEnabled()) {
+      void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Not found"));
+      return;
+    }
+
+    const raw = request.body;
+    if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "Request body must be a JSON object"));
+      return;
+    }
+    const code = (raw as { code?: unknown }).code;
+    if (typeof code !== "string" || !code.trim()) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "code is required"));
+      return;
+    }
+
+    const codeHash = hashLinkCode(code);
+    const pool = getPool();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const claimed = await client.query<{
+        id: string;
+        household_id: string;
+      }>(
+        `UPDATE household_link_codes
+         SET used_at = now()
+         WHERE code_hash = $1
+           AND used_at IS NULL
+           AND revoked_at IS NULL
+           AND expires_at > now()
+         RETURNING id::text, household_id::text`,
+        [codeHash],
+      );
+      const linkRow = claimed.rows[0];
+      if (!linkRow) {
+        await client.query("ROLLBACK");
+        sendInvalidLinkCode(reply);
+        return;
+      }
+
+      const parentRow = await client.query<{ id: string }>(
+        `INSERT INTO parent_accounts (household_id, consent_method, consent_verified_at)
+         VALUES ($1::uuid, $2, NULL)
+         RETURNING id::text`,
+        [linkRow.household_id, ConsentMethod.unverified],
+      );
+      const parentAccountId = parentRow.rows[0]?.id;
+      if (!parentAccountId) {
+        await client.query("ROLLBACK");
+        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Session unavailable"));
+        return;
+      }
+
+      const { token, tokenHash } = mintParentToken();
+      await client.query(
+        `INSERT INTO parent_credentials (parent_account_id, token_hash)
+         VALUES ($1::uuid, $2)`,
+        [parentAccountId, tokenHash],
+      );
+
+      await client.query("COMMIT");
+      void reply.status(201).send({
+        parent_token: token,
+        parent_account_id: parentAccountId,
+        household_id: linkRow.household_id,
+        consent_method: ConsentMethod.unverified,
+      });
+    } catch {
+      await client.query("ROLLBACK");
+      void reply.status(503).send(errorBody(ApiErrorCode.internal, "Session unavailable"));
+    } finally {
+      client.release();
+    }
+  });
+
   app.post("/v1/parent/approvals/:requestId/approve", async (request, reply) => {
     if (!isStubParentApproveEnabled()) {
       void reply
@@ -83,26 +170,32 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         [approvalId],
       );
 
-      const publishedSets = await client.query<{
-        id: string;
-        client_set_id: string;
-        rep_count: number;
-        game_id: string;
-      }>(
-        `UPDATE set_records sr
-         SET published_to_leaderboard = true
-         FROM game_sessions gs
-         WHERE gs.id = sr.game_session_id
-           AND gs.player_profile_id = $1::uuid
-           AND sr.published_to_leaderboard = false
-         RETURNING sr.id::text AS id,
-                   sr.client_set_id::text,
-                   sr.rep_count,
-                   gs.game_id::text`,
-        [row.player_profile_id],
-      );
+      const mayPublish = await canPublishForPlayer(client, row.player_profile_id);
 
-      for (const published of publishedSets.rows) {
+      const publishedSets = mayPublish
+        ? (
+            await client.query<{
+              id: string;
+              client_set_id: string;
+              rep_count: number;
+              game_id: string;
+            }>(
+              `UPDATE set_records sr
+               SET published_to_leaderboard = true
+               FROM game_sessions gs
+               WHERE gs.id = sr.game_session_id
+                 AND gs.player_profile_id = $1::uuid
+                 AND sr.published_to_leaderboard = false
+               RETURNING sr.id::text AS id,
+                         sr.client_set_id::text,
+                         sr.rep_count,
+                         gs.game_id::text`,
+              [row.player_profile_id],
+            )
+          ).rows
+        : [];
+
+      for (const published of publishedSets) {
         await ensureFeedEventForPostedSet(client, row.player_profile_id, published.id, {
           game_id: published.game_id,
           rep_count: published.rep_count,
@@ -113,13 +206,14 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
       await client.query("COMMIT");
       clearLobbyStatsCache();
 
-      for (const published of publishedSets.rows) {
+      for (const published of publishedSets) {
         await awardBadgesForPostedSet(client, row.player_profile_id, published.id, request.log);
       }
       void reply.send({
         id: row.id,
         status: "approved",
         player_profile_id: row.player_profile_id,
+        sets_published: mayPublish,
       });
     } catch {
       await client.query("ROLLBACK");

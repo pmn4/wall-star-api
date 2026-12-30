@@ -67,3 +67,55 @@ Video never uploads — no multipart media in `ROUTES.md`. `POST /v1/sets` store
 ## 5. PR sequence (small PRs)
 
 1. This plan. 2. Link code + `parent_credentials` + session mint. 3. Production approve, list, deny (note: with 2A, approve ≠ public). 4. PATCH settings + privacy rows. 5. Friend approvals. 6. Apple parent login. 7. Export/delete + audit. 8. Stub auth sunset.
+
+## Known MVP risks (accepted by owner)
+
+**Decisions (owner):**
+
+- Use **Apple Declared Age Range** now (`age_source` on `player_profiles` records how age was signaled).
+- Under-13 players get **online features at launch only with COPPA-verified parental consent**; there is **no local-only mode**.
+- The **invite-only v0 exception** is **`ALLOW_UNVERIFIED_U13_CONSENT`** (default off; see below).
+
+`consent_method` and `age_source` are stored so VPC vendors and age policy can change without schema churn.
+
+- **Self-link / `unverified` consent:** A child can enter their own household link code and become their own “parent.” That path is **not** verifiable parental consent. It is gated behind `ALLOW_UNVERIFIED_U13_CONSENT` for invite-only v0 only (see below). Under-13 players still cannot appear publicly or publish sets unless the household passes `canPublishForPlayer` (verified VPC, or `unverified` while the flag is on). There is **no local-only mode** — under-13 online features at launch require COPPA-verified consent, except the explicit invite-only flag exception.
+- **Age band:** `age_source` is stored (`self_declared`, `apple_declared`, `apple_confirmed`) but the server does not yet verify Apple signals; under-13 gating still follows `playerRequiresParentHold`. Product intent is to lean on **Declared Age Range** and real VPC before broad launch.
+
+## v0 invite-only exception
+
+- **Flag:** `ALLOW_UNVERIFIED_U13_CONSENT` — defaults **off**; only the exact string `true` enables it. When on, self-link routes work and `unverified` consent satisfies the under-13 publish gate (`legacy_stub_unverified` never does).
+- **Accepted risk:** Owner accepted this for **invite-only friends** v0, not for App Store / open sign-up.
+- **Before App Store release, public TestFlight, or open sign-up:** the flag **must** be off; every household still on `consent_method = 'unverified'` must re-verify through the chosen COPPA VPC vendor; audit with the SQL in `docs/notes/parent-auth.md`.
+
+## Verifiable parental consent options
+
+**Choosing and signing up for a vendor is the owner’s decision.** Engineering does not contact vendors or spend on this plan.
+
+### Launch recommendation: card or wallet charge with primary-account-holder notice (VPC)
+
+| | |
+|--|--|
+| **Method** | Require a parent, in connection with a **monetary transaction**, to use a credit card, debit card, or other online payment system that provides **notification of each discrete transaction to the primary account holder**, plus COPPA direct notice — see [16 CFR § 312.5(b)(2)(ii)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). |
+| **Example vendor** | [PRIVO Verifiable Parental Consent](https://www.privo.com/verifiable-parental-consent) (FTC-approved COPPA Safe Harbor; documents credit-card and ID-proofing flows). |
+| **Per-check cost** | **Unknown** for per-consent pricing — PRIVO states pricing is quote-based (“cost per user acquisition” or annual license); see [PRIVO help: What does it cost?](https://help.privo.com/knowledge/what-does-it-cost). PRIVO’s 2026 readiness blog cites broad **program** ranges ($10K–$50K+/year for startups/SMBs), not per-check: [2026 Readiness guide](https://www.privo.com/blog/2026-readiness). |
+| **Setup effort** | Medium: API integration + COPPA notice copy + webhook/callback handler; no ID images or PAN storage in Wall Star — store only `consent_method`, `consent_verified_at`, and a vendor reference id when the VPC callback succeeds. |
+| **Integration shape** | Hosted parent flow or redirect from PRIVO (or similar); server-to-server webhook on success → call `consentMethodForSuccessfulVerification` → write `payment_card_verified` + timestamp + vendor reference. |
+
+### Why “email plus” does not fit Wall Star
+
+Under the current COPPA Rule text, **email plus** (email or text message with confirmatory follow-up) is available only when the operator **does not “disclose”** children’s personal information as defined in § 312.2 — see [16 CFR § 312.5(b)(2)(viii)–(ix)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). Wall Star **public leaderboards and feed show scores and allowlisted aliases** tied to child players; that is not a no-disclosure, internal-only collection context. **Email plus is therefore not an acceptable VPC method here.**
+
+*(The FTC’s “Complying with COPPA: Frequently Asked Questions” page at `https://www.ftc.gov/business-guidance/resources/complying-coppa-frequently-asked-questions` returned HTTP 404 when checked for this doc; email-plus limitations above cite eCFR only.)*
+
+Similarly ruled out for this product (public child-attributed social surfaces):
+
+- **Email plus / sliding-scale “internal use” consent** for anything that ends up on leaderboard, feed, or squad member lists.
+- **Stub / self-link `unverified` consent** for App Store or open sign-up (invite-only flag exception only).
+
+### Other FTC-rule methods (evaluate with owner + counsel)
+
+| Method | Example / notes | Per-check cost | Integration effort | Source |
+|--------|-----------------|----------------|--------------------|--------|
+| **Government ID + face match** | Rule text: photographic ID + facial match with trained personnel — [16 CFR § 312.5(b)(2)(vii)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). FTC staff approval letters for specific vendors were not cited here (Riyo PDF link returned HTTP 500 when fetched). | unknown | High (hosted capture; delete ID images at vendor) | eCFR § 312.5(b)(2)(vii) |
+| **Knowledge-based authentication** | Enumerated in rule text — [16 CFR § 312.5(b)(2)(vi)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312) | unknown | Medium | eCFR § 312.5(b)(2)(vi) |
+| **Signed form (mail/fax/scan) or video conference** | Enumerated in rule text — [16 CFR § 312.5(b)(2)(i), (iv)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312) | mail/ops cost | High friction | eCFR § 312.5(b)(2) |
