@@ -40,6 +40,28 @@ const WWW_RE = /\bwww\./i;
 const AT_HANDLE_RE = /@[a-z0-9_]{2,}/i;
 const GLUED_PROVIDER_DOMAIN_RE =
   /(?:^|[a-z0-9])(?:gmailcom|yahoocom|hotmailcom|outlookcom|icloudcom|protonmailcom)(?:$|[a-z0-9])/i;
+
+/** Kid-style display name shapes skip domain-like detection only (everything else stays strict). */
+const ALLOWED_DISPLAY_NAME_SHAPE_RE =
+  /^(?:(?:mr|mrs|ms|mx|dr|coach|prof)\.?\s+)?(?:(?:\p{L}\.)+\s+)?\p{L}[\p{L}'-]+(?:\s+\p{L}[\p{L}'-]+)*(?:\s+\p{L}\.?)?$/iu;
+
+function containsSpokenDotOrAtToken(normalized: string): boolean {
+  for (const token of normalized.split(/\s+/)) {
+    const bare = token.toLowerCase().replace(/\.$/, "");
+    if (bare === "dot" || bare === "at") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesAllowedDisplayNameShape(normalized: string): boolean {
+  if (containsSpokenDotOrAtToken(normalized)) {
+    return false;
+  }
+  return ALLOWED_DISPLAY_NAME_SHAPE_RE.test(normalized);
+}
+
 function collapseInternalWhitespace(value: string): string {
   return value.replace(/[^\S\r\n]+/g, " ");
 }
@@ -130,14 +152,22 @@ function contactViolationMessage(normalized: string, squashed: string): string |
       return "private_group_name must not contain social handles";
     }
   }
-  if (containsDomainLikePattern(normalized) || containsDomainInSquashed(squashed)) {
+  // Glued mailbox domains are not kid display-name shapes; keep main's squashed check always.
+  if (GLUED_PROVIDER_DOMAIN_RE.test(squashed)) {
     return "private_group_name must not contain URLs or domain names";
   }
-  if (
-    /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(normalized) ||
-    /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(squashed)
-  ) {
-    return "private_group_name must not contain URLs or domain names";
+  if (!matchesAllowedDisplayNameShape(normalized)) {
+    if (containsDomainLikePattern(normalized) || containsDomainInSquashed(squashed)) {
+      return "private_group_name must not contain URLs or domain names";
+    }
+    if (
+      /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(
+        normalized,
+      ) ||
+      /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(squashed)
+    ) {
+      return "private_group_name must not contain URLs or domain names";
+    }
   }
   if (containsPhoneLikeDigits(normalized, squashed)) {
     return "private_group_name must not contain phone numbers";
