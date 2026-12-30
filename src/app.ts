@@ -44,6 +44,11 @@ export async function buildApp() {
 
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ApiError) {
+      if (error.headers) {
+        for (const [name, value] of Object.entries(error.headers)) {
+          void reply.header(name, value);
+        }
+      }
       void reply.status(error.statusCode).send(errorBody(error.code, error.message));
       return;
     }

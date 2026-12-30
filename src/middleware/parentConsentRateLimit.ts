@@ -85,10 +85,13 @@ export async function parentConsentStartParentRateLimitPreHandler(
     parentBuckets.set(key, bucket);
   }
   if (bucket.count >= max) {
+    // Seconds until the bucket resets — clients read Retry-After on 429.
+    const retryAfterSeconds = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
     throw new ApiError(
       ApiErrorCode.rateLimited,
-      `Rate limit exceeded; retry after ${Math.ceil((bucket.resetAt - now) / 1000)} seconds`,
+      `Rate limit exceeded; retry after ${retryAfterSeconds} seconds`,
       429,
+      { "Retry-After": String(retryAfterSeconds) },
     );
   }
   bucket.count += 1;

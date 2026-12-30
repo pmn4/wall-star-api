@@ -24,11 +24,19 @@ export type ApiErrorCode = (typeof ApiErrorCode)[keyof typeof ApiErrorCode];
 export class ApiError extends Error {
   readonly code: ApiErrorCode;
   readonly statusCode: number;
+  /** Optional response headers (e.g. Retry-After on 429). */
+  readonly headers?: Readonly<Record<string, string>>;
 
-  constructor(code: ApiErrorCode, message: string, statusCode: number) {
+  constructor(
+    code: ApiErrorCode,
+    message: string,
+    statusCode: number,
+    headers?: Readonly<Record<string, string>>,
+  ) {
     super(message);
     this.code = code;
     this.statusCode = statusCode;
+    this.headers = headers;
   }
 }
 

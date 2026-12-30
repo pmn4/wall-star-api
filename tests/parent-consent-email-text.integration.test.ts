@@ -655,6 +655,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     });
     const goodCode = getTestConsentMessageSender().consentRequests.at(-1)!.code;
 
+    const expectedAttemptsRemaining = [4, 3, 2, 1];
     for (let i = 0; i < 4; i += 1) {
       const bad = await app.inject({
         method: "POST",
@@ -663,6 +664,10 @@ describe("parent email-plus / text-plus consent (integration)", () => {
         payload: { code: "000000" },
       });
       expect(bad.statusCode).toBe(401);
+      const body = bad.json() as { code: string; message: string; attempts_remaining?: number };
+      expect(body.code).toBe("unauthorized");
+      expect(body.message).toBe("Invalid or expired consent request");
+      expect(body.attempts_remaining).toBe(expectedAttemptsRemaining[i]);
     }
 
     const fifth = await app.inject({
@@ -681,6 +686,8 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       payload: { code: goodCode },
     });
     expect(staleGood.statusCode).toBe(401);
+    const staleBody = staleGood.json() as { attempts_remaining?: number };
+    expect(staleBody.attempts_remaining).toBeUndefined();
 
     const restart = await app.inject({
       method: "POST",
@@ -798,6 +805,12 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       payload: body,
     });
     expect(limited.statusCode).toBe(429);
+    const retryAfter = limited.headers["retry-after"];
+    expect(retryAfter).toBeDefined();
+    const retrySeconds = Number(retryAfter);
+    expect(Number.isInteger(retrySeconds)).toBe(true);
+    expect(retrySeconds).toBeGreaterThanOrEqual(1);
+    expect(retrySeconds).toBeLessThanOrEqual(60);
     delete process.env.ENABLE_RATE_LIMITS_IN_TEST;
     delete process.env.PARENT_CONSENT_START_PARENT_RATE_LIMIT_MAX;
   });
