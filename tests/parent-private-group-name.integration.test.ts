@@ -385,6 +385,32 @@ describe("parent private group display name (integration)", () => {
     expect(JSON.stringify(detail.json())).not.toContain(secretName);
   });
 
+  it("PATCH with a bidi-override name returns 400 and stores nothing", async () => {
+    if (skip) {
+      return;
+    }
+    const kid = await claimTeen(`Bidi ${randomUUID().slice(0, 6)}`);
+    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+    const bidiName = `\u202Esecret`;
+    const res = await patchPrivateGroupName(parentToken, kid.player_profile_id, {
+      private_group_name_visible: true,
+      private_group_name: bidiName,
+    });
+    expect(res.statusCode).toBe(400);
+    const row = await pool.query<{
+      private_group_name: string | null;
+      private_group_name_source: string | null;
+      private_group_name_visible: boolean;
+    }>(
+      `SELECT private_group_name, private_group_name_source, private_group_name_visible
+       FROM player_profiles WHERE id = $1::uuid`,
+      [kid.player_profile_id],
+    );
+    expect(row.rows[0]?.private_group_name).toBeNull();
+    expect(row.rows[0]?.private_group_name_source).toBeNull();
+    expect(row.rows[0]?.private_group_name_visible).toBe(false);
+  });
+
   it("a kid device token cannot set the name (403), and validation rejects bad names", async () => {
     if (skip) {
       return;

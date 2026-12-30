@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
 import {
@@ -32,6 +32,14 @@ describe("leaderboard alias provenance (integration)", () => {
   let skip = true;
   let app: Awaited<ReturnType<typeof buildApp>>;
   let pool: Pool;
+
+  beforeEach(() => {
+    clearTestProbeZeroCollisionForGame();
+  });
+
+  afterEach(() => {
+    clearTestProbeZeroCollisionForGame();
+  });
 
   beforeAll(async () => {
     app = await buildApp();
@@ -132,10 +140,12 @@ describe("leaderboard alias provenance (integration)", () => {
       players,
       new Set<string>(),
     );
-    const firstPass = resolveUniqueLeaderboardDisplayNames(rows, fallbackMap);
-    const secondPass = resolveUniqueLeaderboardDisplayNames(rows, fallbackMap);
+    const firstPass = resolveUniqueLeaderboardDisplayNames(rows, fallbackMap, gameId);
+    const secondPass = resolveUniqueLeaderboardDisplayNames(rows, fallbackMap, gameId);
     players.forEach((playerProfileId, index) => {
-      expect(firstPass[index]).toBe(deriveEphemeralLeaderboardAlias(playerProfileId, gameId));
+      const ephemeral = deriveEphemeralLeaderboardAlias(playerProfileId, gameId);
+      expect(firstPass[index]).toBe(ephemeral);
+      expect(fallbackMap.get(playerProfileId)).toBe(ephemeral);
     });
     expect(new Set(firstPass).size).toBe(players.length);
     expect(secondPass).toEqual(firstPass);

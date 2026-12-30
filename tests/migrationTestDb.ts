@@ -8,6 +8,23 @@ import pg from "pg";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const branchMigrationsDir = path.join(repoRoot, "migrations");
 
+/** CREATE/DROP DATABASE contend under parallel vitest; run isolated migration tests one at a time. */
+let isolatedDatabaseGate: Promise<void> = Promise.resolve();
+
+async function withIsolatedDatabaseGate<T>(fn: () => Promise<T>): Promise<T> {
+  const prior = isolatedDatabaseGate;
+  let release!: () => void;
+  isolatedDatabaseGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prior;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 function databaseUrlParts(url: string): { adminUrl: string } {
   const parsed = new URL(url);
   parsed.pathname = "/postgres";
@@ -37,22 +54,24 @@ export async function withIsolatedDatabase(
   baseDatabaseUrl: string,
   fn: (databaseUrl: string) => Promise<void>,
 ): Promise<void> {
-  const { adminUrl } = databaseUrlParts(baseDatabaseUrl);
-  const isolatedName = `wallstar_mig_${randomUUID().replace(/-/g, "")}`;
-  const isolatedUrl = new URL(baseDatabaseUrl);
-  isolatedUrl.pathname = `/${isolatedName}`;
+  await withIsolatedDatabaseGate(async () => {
+    const { adminUrl } = databaseUrlParts(baseDatabaseUrl);
+    const isolatedName = `wallstar_mig_${randomUUID().replace(/-/g, "")}`;
+    const isolatedUrl = new URL(baseDatabaseUrl);
+    isolatedUrl.pathname = `/${isolatedName}`;
 
-  const admin = new pg.Client({ connectionString: adminUrl });
-  await admin.connect();
-  await admin.query(`CREATE DATABASE "${isolatedName}"`);
-  await admin.end();
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${isolatedName}"`);
+    await admin.end();
 
-  try {
-    await fn(isolatedUrl.toString());
-  } finally {
-    const drop = new pg.Client({ connectionString: adminUrl });
-    await drop.connect();
-    await drop.query(`DROP DATABASE IF EXISTS "${isolatedName}" WITH (FORCE)`);
-    await drop.end();
-  }
+    try {
+      await fn(isolatedUrl.toString());
+    } finally {
+      const drop = new pg.Client({ connectionString: adminUrl });
+      await drop.connect();
+      await drop.query(`DROP DATABASE IF EXISTS "${isolatedName}" WITH (FORCE)`);
+      await drop.end();
+    }
+  });
 }

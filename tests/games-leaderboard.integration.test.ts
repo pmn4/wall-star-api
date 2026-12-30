@@ -6,6 +6,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearLobbyStatsCache } from "../src/bootstrap/gameLobbyStats.js";
 import { buildApp } from "../src/app.js";
 import {
+  armLeaderboardRankTestBarrierForTests,
+  clearLeaderboardRankTestBarrierForTests,
+} from "../src/games/leaderboardQuery.js";
+import {
   aliasRevealsPlayerId,
   armTestProbeZeroCollisionForGame,
   clearTestProbeZeroCollisionForGame,
@@ -742,5 +746,46 @@ describe("games + leaderboard (integration)", () => {
     expect(GENERATED_LEADERBOARD_ALIAS_PATTERN.test(nameA ?? "")).toBe(true);
     expect(aliasRevealsPlayerId(nameA ?? "", teen.player_profile_id)).toBe(false);
     expectNoPrivateIdentityFields(a);
+  });
+
+  it("returns 200 when a generated alias lands between leaderboard page read and fallback map", async () => {
+    if (skip) {
+      return;
+    }
+    const { id: gameId, clientRef } = await createPublishedTestGame(pool);
+    const teen = await claimTeen(app, pool, `Barrier ${randomUUID().slice(0, 6)}`);
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'legacy')`,
+      [teen.player_profile_id, gameId, "legacy-barrier-label"],
+    );
+    const marker = 81_000 + Math.floor(Math.random() * 500);
+    await postSet(app, teen.device_token, teen.player_profile_id, clientRef, marker);
+
+    const takenAlias = "Bolt5678";
+    try {
+      armLeaderboardRankTestBarrierForTests(async ({ gameId: barrierGameId, pagePlayerIds, pool: outer }) => {
+        if (barrierGameId !== gameId || !pagePlayerIds.includes(teen.player_profile_id)) {
+          return;
+        }
+        await outer.query(
+          `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+           VALUES ($1::uuid, $2::uuid, $3, 'generated')
+           ON CONFLICT (player_profile_id, game_id) DO UPDATE
+           SET display_name = EXCLUDED.display_name, source = 'generated'`,
+          [teen.player_profile_id, gameId, takenAlias],
+        );
+      });
+
+      const board = await app.inject({
+        method: "GET",
+        url: `/v1/games/${clientRef}/leaderboard?limit=10`,
+      });
+      expect(board.statusCode).toBe(200);
+      const entries = (board.json() as { entries: { best_total_reps: number }[] }).entries;
+      expect(entries.some((e) => e.best_total_reps === marker)).toBe(true);
+    } finally {
+      clearLeaderboardRankTestBarrierForTests();
+    }
   });
 });

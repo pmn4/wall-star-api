@@ -483,12 +483,14 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       .spyOn(leaderboardQuery, "rankPublishedLeaderboard")
       .mockRejectedValue(new Error("simulated alias failure"));
 
-    const stats = await loadLobbyStatsForGame(pool, gameId);
-    expect(stats.participant_count).toBe(2);
-    expect(stats.current_leader).toBeNull();
-
-    countSpy.mockRestore();
-    rankSpy.mockRestore();
+    try {
+      const stats = await loadLobbyStatsForGame(pool, gameId);
+      expect(stats.participant_count).toBe(2);
+      expect(stats.current_leader).toBeNull();
+    } finally {
+      countSpy.mockRestore();
+      rankSpy.mockRestore();
+    }
   });
 
   it("never serves manually inserted free-text alias on bootstrap or leaderboard", async () => {
@@ -664,9 +666,11 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
       return origQuery(...args);
     });
 
-    await loadLobbyStatsByGameId(pool);
-
-    spy.mockRestore();
+    try {
+      await loadLobbyStatsByGameId(pool);
+    } finally {
+      spy.mockRestore();
+    }
     for (const id of extraIds) {
       await pool.query(`DELETE FROM games WHERE id = $1::uuid`, [id]);
     }
@@ -874,19 +878,22 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
 
     await createPublishedTestGame(pool);
 
-    armLobbyCacheWriteHoldForTests();
-    const inFlight = loadLobbyStatsByGameId(pool);
-    await createPublishedTestGame(pool);
-    clearLobbyStatsCache();
-    releaseLobbyCacheWriteHoldForTests();
-    await inFlight;
+    try {
+      armLobbyCacheWriteHoldForTests();
+      const inFlight = loadLobbyStatsByGameId(pool);
+      await createPublishedTestGame(pool);
+      clearLobbyStatsCache();
+      releaseLobbyCacheWriteHoldForTests();
+      await inFlight;
 
-    expect(readCachedLobbyStatsByGameId()).toBeNull();
+      expect(readCachedLobbyStatsByGameId()).toBeNull();
 
-    await loadLobbyStatsByGameId(pool);
-    expect(readCachedLobbyStatsByGameId()).not.toBeNull();
-
-    process.env.BOOTSTRAP_LOBBY_CACHE_MS = prevTtl ?? "0";
-    clearLobbyStatsCache();
+      await loadLobbyStatsByGameId(pool);
+      expect(readCachedLobbyStatsByGameId()).not.toBeNull();
+    } finally {
+      releaseLobbyCacheWriteHoldForTests();
+      process.env.BOOTSTRAP_LOBBY_CACHE_MS = prevTtl ?? "0";
+      clearLobbyStatsCache();
+    }
   });
 });

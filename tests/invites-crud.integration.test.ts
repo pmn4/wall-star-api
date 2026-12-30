@@ -7,6 +7,10 @@ import { resetInviteCreateDeviceRateLimitBucketsForTest } from "../src/middlewar
 import * as generateInviteCode from "../src/invites/generateInviteCode.js";
 import { insertInvite } from "../src/invites/createInvite.js";
 import { getPool } from "../src/db.js";
+import {
+  armTestGeneratedAliasQueueForTests,
+  clearTestGeneratedAliasQueueForTests,
+} from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
@@ -115,6 +119,52 @@ describe("invite list/create + privacy (integration)", () => {
     }
   });
 
+  it("creates invite when first generated alias hits display-name unique collision inside transaction", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const blocker = await teenClaim(`Blocker ${randomUUID().slice(0, 6)}`);
+    const inviter = await teenClaim(`Inviter ${randomUUID().slice(0, 6)}`);
+    let collision = "";
+    let unique = "";
+    for (let probe = 0; probe < 64; probe++) {
+      const suffix = 1000 + Math.floor(Math.random() * 8000);
+      const candidate = `Bolt${suffix}`;
+      const alternate = `Bolt${suffix + 1}`;
+      const taken = await pool.query<{ ok: number }>(
+        `SELECT 1 AS ok FROM player_game_leaderboard_names
+         WHERE game_id = $1::uuid AND display_name = ANY($2::text[])
+         LIMIT 1`,
+        [GAME_BEAT_THE_CLOCK_ID, [candidate, alternate]],
+      );
+      if ((taken.rowCount ?? 0) === 0) {
+        collision = candidate;
+        unique = alternate;
+        break;
+      }
+    }
+    expect(collision).not.toBe("");
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'generated')`,
+      [blocker.player_profile_id, GAME_BEAT_THE_CLOCK_ID, collision],
+    );
+    try {
+      armTestGeneratedAliasQueueForTests(inviter.player_profile_id, [collision, unique]);
+      const create = await app.inject({
+        method: "POST",
+        url: "/v1/invites",
+        headers: { authorization: `Bearer ${inviter.device_token}` },
+        payload: { game_id: "game-team-wed" },
+      });
+      expect(create.statusCode).toBe(201);
+      expect((create.json() as { invite: { inviter_name: string } }).invite.inviter_name).toBe(unique);
+    } finally {
+      clearTestGeneratedAliasQueueForTests(inviter.player_profile_id);
+    }
+  });
+
   it("lists only the authenticated household invites and resolves inviter alias", async () => {
     if (skip) {
       return;
@@ -171,7 +221,7 @@ describe("invite list/create + privacy (integration)", () => {
     }
     const pool = getPool();
     const host = await teenClaim("Test Legacy Alias Host");
-    const code = `LEG${randomUUID().replace(/-/g, "").slice(0, 5).toUpperCase()}`;
+    const code = `LEG${randomUUID().replace(/-/g, "").toUpperCase()}`;
     await pool.query(
       `UPDATE parent_settings SET leaderboard_opt_in = true WHERE household_id = $1::uuid`,
       [host.household_id],
@@ -316,7 +366,7 @@ describe("invite list/create + privacy (integration)", () => {
     const fixed = new Date("2026-08-15T18:30:00.000Z");
     vi.setSystemTime(fixed);
     const pool = getPool();
-    const code = `EXPIR${randomUUID().replace(/-/g, "").slice(0, 3).toUpperCase()}`;
+    const code = `EXPIR${randomUUID().replace(/-/g, "").toUpperCase()}`;
     const host = await teenClaim("Test Expiry Boundary");
     await pool.query(
       `INSERT INTO invites (code, household_id, community_id, max_uses, expires_at, created_by_player_profile_id)
@@ -333,7 +383,7 @@ describe("invite list/create + privacy (integration)", () => {
       return;
     }
     const pool = getPool();
-    const code = `TSTMAX${randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase()}`;
+    const code = `TSTMAX${randomUUID().replace(/-/g, "").toUpperCase()}`;
     const host = await teenClaim("Test Resolve Exhausted");
     await pool.query(
       `INSERT INTO invites (code, household_id, community_id, max_uses, use_count, created_by_player_profile_id)

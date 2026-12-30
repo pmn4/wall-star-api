@@ -14,6 +14,7 @@ import {
 } from "./consentFlagEnv.js";
 import { insertParentAccountFixture } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
+import { expectSeedLeaderboardReps } from "./leaderboardMarkerLookup.js";
 
 const SEED_GAME = "game-team-wed";
 
@@ -121,17 +122,11 @@ describe("parent link, session, consent gate (integration)", () => {
   }
 
   async function markerAbsentOnLeaderboard(gameId: string, markerReps: number): Promise<void> {
-    const res = await app.inject({ method: "GET", url: `/v1/games/${gameId}/leaderboard?limit=100` });
-    expect(res.statusCode).toBe(200);
-    const entries = (res.json() as { entries: { best_total_reps: number }[] }).entries;
-    expect(entries.some((e) => e.best_total_reps === markerReps)).toBe(false);
+    await expectSeedLeaderboardReps(app, gameId, markerReps, false);
   }
 
   async function markerPresentOnLeaderboard(gameId: string, markerReps: number): Promise<void> {
-    const res = await app.inject({ method: "GET", url: `/v1/games/${gameId}/leaderboard?limit=100` });
-    expect(res.statusCode).toBe(200);
-    const entries = (res.json() as { entries: { best_total_reps: number }[] }).entries;
-    expect(entries.some((e) => e.best_total_reps === markerReps)).toBe(true);
+    await expectSeedLeaderboardReps(app, gameId, markerReps, true);
   }
 
   it("stores omitted age_source as self_declared and rejects invalid values", async () => {

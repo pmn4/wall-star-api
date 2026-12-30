@@ -119,7 +119,12 @@ export async function registerGameRoutes(app: FastifyInstance): Promise<void> {
           best_total_reps: row.best_total_reps,
         })),
       });
-    } catch {
+    } catch (err) {
+      const logged =
+        err instanceof Error
+          ? { errName: err.name, errMessage: err.message, errCode: (err as { code?: string }).code }
+          : { errName: "Error", errMessage: String(err), errCode: undefined };
+      request.log.error(logged, "leaderboard ranking failed");
       void reply.status(503).send(errorBody(ApiErrorCode.internal, "Leaderboard unavailable"));
     }
   },

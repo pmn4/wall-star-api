@@ -23,6 +23,12 @@ import {
 } from "../internal/privacy/under13PublicProjection.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
+import {
+  expectNoPrivateIdentityFieldsOnLeaderboardPages,
+  expectSeedLeaderboardReps,
+  findSeedLeaderboardEntryByReps,
+  findSeedLeaderboardEntryByRepsWithFullScan,
+} from "./leaderboardMarkerLookup.js";
 import { resetConsentMessageSenderForTests } from "../src/parent/consentSender.js";
 import { resetParentConsentRateLimitBucketsForTest } from "../src/middleware/parentConsentRateLimit.js";
 import {
@@ -31,7 +37,6 @@ import {
   snapshotConsentFlags,
   type ConsentFlagSnapshot,
 } from "./consentFlagEnv.js";
-import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 import { insertParentWithWspToken } from "./parentTestFixtures.js";
 
@@ -150,15 +155,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     publicAlias: string,
     inviteCode?: string,
   ): Promise<void> {
-    const board = await app.inject({
-      method: "GET",
-      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
-    });
-    expect(
-      (board.json() as { entries: { best_total_reps: number }[] }).entries.some(
-        (e) => e.best_total_reps === markerReps,
-      ),
-    ).toBe(false);
+    await expectSeedLeaderboardReps(app, SEED_GAME, markerReps, false);
 
     const feed = await app.inject({ method: "GET", url: `/v1/feed?game_id=${SEED_GAME}&limit=20` });
     expect(
@@ -236,15 +233,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
     const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
 
-    const beforeConsentBoard = await app.inject({
-      method: "GET",
-      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
-    });
-    expect(
-      (beforeConsentBoard.json() as { entries: { best_total_reps: number }[] }).entries.some(
-        (e) => e.best_total_reps === markerReps,
-      ),
-    ).toBe(false);
+    await expectSeedLeaderboardReps(app, SEED_GAME, markerReps, false);
 
     const start = await app.inject({
       method: "POST",
@@ -296,12 +285,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     expect(approveAfter.statusCode).toBe(200);
     expect((approveAfter.json() as { sets_published: boolean }).sets_published).toBe(true);
 
-    const board = await app.inject({
-      method: "GET",
-      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
-    });
-    const entries = (board.json() as { entries: { best_total_reps: number }[] }).entries;
-    expect(entries.some((e) => e.best_total_reps === markerReps)).toBe(true);
+    await expectSeedLeaderboardReps(app, SEED_GAME, markerReps, true);
 
     await sendDueConsentFollowups(pool, getTestConsentMessageSender(), new Date(Date.now() + 86_400_000));
     const revokeToken = getTestConsentMessageSender().followups.at(-1)?.revokeToken;
@@ -312,12 +296,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       url: "/v1/parent/consent/revoke",
       payload: { revoke_token: revokeToken },
     });
-    const boardAfterRevoke = await app.inject({
-      method: "GET",
-      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
-    });
-    const entriesAfter = (boardAfterRevoke.json() as { entries: { best_total_reps: number }[] }).entries;
-    expect(entriesAfter.some((e) => e.best_total_reps === markerReps)).toBe(false);
+    await expectSeedLeaderboardReps(app, SEED_GAME, markerReps, false);
 
   });
 
@@ -350,21 +329,22 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     await enablePublicVisibility(teen.household_id, teen.player_profile_id);
     await postSet(teen.device_token, teen.player_profile_id, teenReps);
 
-    const leaderboard = await app.inject({
-      method: "GET",
-      url: `/v1/games/${SEED_GAME}/leaderboard?limit=50`,
-    });
-    const kidRow = (leaderboard.json() as { entries: Record<string, unknown>[] }).entries.find(
-      (e) => e.best_total_reps === markerReps,
-    );
+    const { entry: kidRow, pages: leaderboardPages } =
+      await findSeedLeaderboardEntryByRepsWithFullScan<Record<string, unknown>>(
+        app,
+        SEED_GAME,
+        markerReps,
+      );
     expect(kidRow).toBeDefined();
     assertExactObjectKeys(kidRow as Record<string, unknown>, UNDER13_LEADERBOARD_ENTRY_KEYS);
     expect(GENERATED_LEADERBOARD_ALIAS_PATTERN.test(String(kidRow?.leaderboard_display_name))).toBe(true);
     expect(String(kidRow?.leaderboard_display_name)).not.toBe(secretName);
-    expectNoPrivateIdentityFields(leaderboard.json(), secretName);
+    expectNoPrivateIdentityFieldsOnLeaderboardPages(leaderboardPages, secretName);
 
-    const teenRow = (leaderboard.json() as { entries: Record<string, unknown>[] }).entries.find(
-      (e) => e.best_total_reps === teenReps,
+    const teenRow = await findSeedLeaderboardEntryByReps<Record<string, unknown>>(
+      app,
+      SEED_GAME,
+      teenReps,
     );
     expect(teenRow).toBeDefined();
 
@@ -564,13 +544,10 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     });
     await postSet(kid.device_token, kid.player_profile_id, markerReps);
 
-    const boardBefore = await app.inject({
-      method: "GET",
-      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
-    });
-    const kidRow = (boardBefore.json() as { entries: { best_total_reps: number; leaderboard_display_name: string }[] }).entries.find(
-      (e) => e.best_total_reps === markerReps,
-    );
+    const kidRow = await findSeedLeaderboardEntryByReps<{
+      best_total_reps: number;
+      leaderboard_display_name: string;
+    }>(app, SEED_GAME, markerReps);
     expect(kidRow).toBeDefined();
     const publicAlias = String(kidRow!.leaderboard_display_name);
 
@@ -626,15 +603,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     );
     expect(method.rows[0]?.consent_method).toBe(ConsentMethod.emailPlus);
 
-    const board = await app.inject({
-      method: "GET",
-      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
-    });
-    expect(
-      (board.json() as { entries: { best_total_reps: number }[] }).entries.some(
-        (e) => e.best_total_reps === markerReps,
-      ),
-    ).toBe(true);
+    await expectSeedLeaderboardReps(app, SEED_GAME, markerReps, true);
   });
 
   it("locks out pending consent after five wrong confirm codes", async () => {
