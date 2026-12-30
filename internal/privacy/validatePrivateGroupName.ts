@@ -43,7 +43,7 @@ const GLUED_PROVIDER_DOMAIN_RE =
 
 /** Kid-style display name shapes skip domain-like detection only (everything else stays strict). */
 const ALLOWED_DISPLAY_NAME_SHAPE_RE =
-  /^(?:(?:mr|mrs|ms|mx|dr|coach|prof)\.?\s+)?(?:(?:\p{L}\.)+\s*)?\p{L}[\p{L}'-]+(?:\s+\p{L}[\p{L}'-]+)*(?:\s+\p{L}\.?)?$/iu;
+  /^(?:(?:mr|mrs|ms|mx|dr|coach|prof)\.?\s+)?(?:(?:\p{L}\.)+\s+)?\p{L}[\p{L}'-]+(?:\s+\p{L}[\p{L}'-]+)*(?:\s+\p{L}\.?)?$/iu;
 
 function containsSpokenDotOrAtToken(normalized: string): boolean {
   for (const token of normalized.split(/\s+/)) {
