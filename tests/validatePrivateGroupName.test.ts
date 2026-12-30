@@ -43,6 +43,7 @@ describe("validatePrivateGroupName", () => {
     expect(validatePrivateGroupName("j o h n @ g m a i l").ok).toBe(false);
     expect(validatePrivateGroupName("john at gmail dot com").ok).toBe(false);
     expect(validatePrivateGroupName("call me@home.com").ok).toBe(false);
+    expect(validatePrivateGroupName("john dot com").ok).toBe(false);
   });
 
   it("rejects spelled-out phone digit runs", () => {
@@ -54,11 +55,25 @@ describe("validatePrivateGroupName", () => {
     expect(validatePrivateGroupName("https://x.test").ok).toBe(false);
     expect(validatePrivateGroupName("www dot x dot com").ok).toBe(false);
     expect(validatePrivateGroupName("reachme gmailcom").ok).toBe(false);
+    expect(validatePrivateGroupName("john dot com").ok).toBe(false);
+    expect(validatePrivateGroupName("gmailcom").ok).toBe(false);
+    expect(validatePrivateGroupName("will.io").ok).toBe(false);
+    expect(validatePrivateGroupName("sam.co").ok).toBe(false);
   });
 
   it("accepts initials followed by a spaced surname", () => {
     expect(validatePrivateGroupName("J. Rivera").ok).toBe(true);
     expect(validatePrivateGroupName("J.R. Smith").ok).toBe(true);
+  });
+
+  it.each([
+    "Will N.",
+    "Sam T.",
+    "Mr. Will",
+    "Ms. Ana",
+    "Dr. Lee",
+  ])("accepts honorific and first-name display pattern %s", (name) => {
+    expect(validatePrivateGroupName(name).ok, name).toBe(true);
   });
 
   it("rejects Unicode line separator U+2028", () => {
