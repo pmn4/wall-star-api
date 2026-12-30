@@ -87,73 +87,29 @@ Video never uploads — no multipart media in `ROUTES.md`. `POST /v1/sets` store
 - **Accepted risk:** Owner accepted this for **invite-only friends** v0, not for App Store / open sign-up.
 - **Before App Store release, public TestFlight, or open sign-up:** the flag **must** be off; every household still on `consent_method = 'unverified'` must re-verify through the chosen COPPA VPC vendor; audit with the SQL in `docs/notes/parent-auth.md`.
 
-## Verifiable parental consent options
 
-**Choosing and signing up for a vendor is the owner’s decision.** Engineering does not contact vendors or spend on this plan.
+## Consent method: email plus / text plus (owner decision, Dec 29)
 
-### Launch recommendation: card or wallet charge with primary-account-holder notice (VPC)
+Wall Star implements **email plus** (`consent_method = email_plus`) and **text plus** (`text_plus`) as the production verifiable parental consent paths. The parent confirms from **their own** email or phone (not the child’s). A short code and/or link is delivered to that destination; after confirm, a delayed follow-up (default 24h, `CONSENT_FOLLOWUP_DELAY`) carries a **revoke token**. Card charges, government ID, and KBA are **not** used for the under-13 publish gate.
 
-| | |
-|--|--|
-| **Method** | Require a parent, in connection with a **transaction**, to use a credit card, debit card, or other online payment system that provides **notification of each discrete transaction to the primary account holder**, plus COPPA direct notice — see [16 CFR § 312.5(b)(2)(ii)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). |
-| **Example vendor** | [PRIVO Verifiable Parental Consent](https://www.privo.com/verifiable-parental-consent) (FTC-approved COPPA Safe Harbor; lists VPC with ID proofing on the page fetched for this doc). |
-| **Per-check cost** | **Unknown** for per-consent pricing — PRIVO states pricing is quote-based (“cost per user acquisition” or annual license); see [PRIVO help: What does it cost?](https://help.privo.com/knowledge/what-does-it-cost). PRIVO’s 2026 readiness blog cites broad **program** ranges ($10K–$50K+/year for startups/SMBs), not per-check: [2026 Readiness guide](https://www.privo.com/blog/2026-readiness). |
-| **Setup effort** | Medium: API integration + COPPA notice copy + webhook/callback handler; no ID images or PAN storage in Wall Star — store only `consent_method`, `consent_verified_at`, and a vendor reference id when the VPC callback succeeds. |
-| **Integration shape** | Hosted parent flow or redirect from PRIVO (or similar); server-to-server webhook on success → call `consentMethodForSuccessfulVerification` → write `payment_card_verified` + timestamp + vendor reference. |
+### 16 CFR § 312.5(b)(2) — email plus rule text (eCFR)
 
-### Self-run card-transaction check via Stripe
+From [16 CFR Part 312](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312), § 312.5(b)(2)(viii) states:
 
-**(a) Flow**
+> (viii) Provided that, an operator that does not “disclose” (as defined by § 312.2) children's personal information, may use an email coupled with additional steps to provide assurances that the person providing the consent is the parent. Such additional steps include: Sending a confirmatory email to the parent following receipt of consent, or obtaining a postal address or telephone number from the parent and confirming the parent's consent by letter or telephone call. An operator that uses this method must provide notice that the parent can revoke any consent given in response to the earlier email.
 
-1. Parent completes COPPA direct notice in the Wall Star parent experience.
-2. Parent enters a card through [Stripe Checkout](https://docs.stripe.com/payments/checkout) or [Stripe Elements](https://docs.stripe.com/payments/accept-a-payment) (hosted UI or PCI-scoped Elements — Wall Star never stores PAN).
-3. Server creates a small **PaymentIntent** charge (e.g. $0.50–$1.00), then refunds it after success.
-4. On `payment_intent.succeeded` (and after refund is initiated), mark the household verified: `consent_method = payment_card_verified`, `consent_verified_at = now()`, store only the Stripe PaymentIntent or Charge id as the vendor reference. No card number, CVV, or full track data in Wall Star’s database.
+(Text plus is parallel at § 312.5(b)(2)(ix) for text message plus follow-up.)
 
-**(b) Per-check cost (US card pricing, sources fetched 2026-12-30)**
+### Engineering position (not legal advice)
 
-Stripe’s US **Payments** pricing page states **2.9% + $0.30 per successful transaction for domestic cards** ([Stripe Pricing](https://stripe.com/pricing)).
+Under-13 **public** API payloads expose only a **generated allowlist alias** and numeric stats (reps, rank, reaction counts, timestamps, opaque feed/set/event ids). We believe that, together, this is not a **disclosure of children’s personal information** under the Rule’s “disclose” / § 312.2 definition for those surfaces — **counsel should confirm** that generated alias plus stats is not personal information under 16 CFR § 312.2, and that **text plus** qualifies the same way as email plus for this product.
 
-Stripe’s pricing FAQ states that for cards and most other payment methods there is **no separate refund fee**, but **“The payment processing and currency conversion costs from the original transaction are not returned.”** ([Stripe Pricing](https://stripe.com/pricing)). The refunds documentation puts the same point differently: **“Stripe’s processing fees from the original transaction aren’t returned.”** ([Refund and cancel payments](https://docs.stripe.com/refunds)).
+### Adult signal
 
-| Charge | Card fee (2.9% + $0.30) | Net fee if full refund (processing not returned) |
-|--------|-------------------------|-----------------------------------------------------|
-| $0.50 | $0.0145 + $0.30 = **$0.3145** | **~$0.31** per verification attempt |
-| $1.00 | $0.029 + $0.30 = **$0.329** | **~$0.33** per verification attempt |
+The parent app reports **18+** via Apple’s Declared Age Range (`adult_signal.source = apple_declared_age_range`, `age_range = 18+`). The API records this on `parent_consent_requests` as **client-reported**; the server cannot verify it.
 
-Whether the primary account holder receives a **discrete transaction notification** for a charge that is immediately refunded is **unknown** from the pages fetched here — depends on issuer and timing of refund/reversal. Stripe notes some refunds appear as **reversals** instead of separate credits ([Refund and cancel payments](https://docs.stripe.com/refunds)); issuer notice behavior is not specified on Stripe’s pricing or refund pages.
+### Delivery / providers
 
-**(c) Build effort (rough)**
+Real email and SMS require a provider (costs money). Engineering ships a **disabled** sender by default (`503 consent_delivery_unavailable` on start) and an in-memory sender for tests (`CONSENT_MESSAGE_SENDER=memory`). **Do not sign up** for ESP/SMS vendors in this repo without an explicit owner decision.
 
-**Medium–high** vs a PRIVO hosted VPC: owner-owned Stripe account; `STRIPE_SECRET_KEY` (and publishable key for client); parent-facing payment UI; server route to create PaymentIntent; **webhook endpoint** with signature verification (`stripe.webhooks.constructEvent`); refund API call on success; persistence hook through `consentMethodForSuccessfulVerification` → update `parent_accounts`; tests with Stripe test cards and webhook fixtures. No PRIVO contract or per-program annual quote, but **ongoing per-attempt card fees** (~$0.31–$0.33 at $0.50–$1.00 with cited US pricing).
-
-**(d) 16 CFR § 312.5(b)(2) — rule text and assessment**
-
-From [16 CFR Part 312](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312), parental consent methods that satisfy § 312.5(b)(1) **include** (among others):
-
-> **(ii)** Requiring a parent, **in connection with a transaction**, to use a credit card, debit card, or other online payment system that provides **notification of each discrete transaction to the primary account holder**;
-
-(Quoted from § 312.5(b)(2)(ii) on the eCFR page fetched for this doc.)
-
-**Assessment (engineering opinion only — legal judgment for Patrick and counsel):** A small charge that is **immediately refunded** might still be a “transaction,” but whether it satisfies “**in connection with a** transaction” in the sense Congress and the FTC intended, and whether the issuer’s notice to the **primary account holder** is adequate when the charge is reversed quickly, is **uncertain**. Self-run Stripe does not remove the need for COPPA direct notice content, retention limits, and a defensible record that the person paying is the parent. **Do not treat this subsection as legal clearance.**
-
-**Stripe vs PRIVO (cost and effort only):** For invite-scale volume, **Stripe self-serve** is likely **lower cash cost per check** (~$0.31–$0.33 at cited rates) and **more control** over UX than PRIVO’s quote-based program pricing ([PRIVO help: What does it cost?](https://help.privo.com/knowledge/what-does-it-cost); [2026 Readiness guide](https://www.privo.com/blog/2026-readiness)). PRIVO may bundle **Safe Harbor** program benefits and hosted compliance workflows that Stripe does not provide. **Legal uncertainty** on refund-only micro-charges favors getting counsel’s view before production VPC.
-
-### Why “email plus” does not fit Wall Star
-
-Under the current COPPA Rule text, **email plus** (email or text message with confirmatory follow-up) is available only when the operator **does not “disclose”** children’s personal information as defined in § 312.2 — see [16 CFR § 312.5(b)(2)(viii)–(ix)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). Wall Star **public leaderboards and feed show scores and allowlisted aliases** tied to child players; that is not a no-disclosure, internal-only collection context. **Email plus is therefore not an acceptable VPC method here.**
-
-*(The FTC’s “Complying with COPPA: Frequently Asked Questions” page at `https://www.ftc.gov/business-guidance/resources/complying-coppa-frequently-asked-questions` returned HTTP 404 when checked for this doc; email-plus limitations above cite eCFR only.)*
-
-Similarly ruled out for this product (public child-attributed social surfaces):
-
-- **Email plus / sliding-scale “internal use” consent** for anything that ends up on leaderboard, feed, or squad member lists.
-- **Stub / self-link `unverified` consent** for App Store or open sign-up (invite-only flag exception only).
-
-### Other FTC-rule methods (evaluate with owner + counsel)
-
-| Method | Example / notes | Per-check cost | Integration effort | Source |
-|--------|-----------------|----------------|--------------------|--------|
-| **Government ID + face match** | Rule text: photographic ID + facial match with trained personnel — [16 CFR § 312.5(b)(2)(vii)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312). FTC staff approval letters for specific vendors were not cited here (Riyo PDF link returned HTTP 500 when fetched). | unknown | High (hosted capture; delete ID images at vendor) | eCFR § 312.5(b)(2)(vii) |
-| **Knowledge-based authentication** | Enumerated in rule text — [16 CFR § 312.5(b)(2)(vi)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312) | unknown | Medium | eCFR § 312.5(b)(2)(vi) |
-| **Signed form (mail/fax/scan) or video conference** | Enumerated in rule text — [16 CFR § 312.5(b)(2)(i), (iv)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312) | mail/ops cost | High friction | eCFR § 312.5(b)(2) |
+Stub / self-link `unverified` consent remains behind `ALLOW_UNVERIFIED_U13_CONSENT` for invite-only v0 only.

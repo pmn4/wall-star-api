@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 
 import { playerPassesPublishGateSql } from "../../internal/privacy/canPublishForPlayer.js";
+import { loadUnder13FlagsForPlayers, resolvePublicLeaderboardAlias } from "../../internal/privacy/under13PublicProjection.js";
 import {
   isServedAsStoredGeneratedAlias,
   resolveFallbackDisplayNameMapForGame,
@@ -130,25 +131,48 @@ export async function rankPublishedLeaderboard(
     [gameId, limit, offset],
   );
 
+  const playerIds = rows.rows.map((row) => row.player_profile_id);
+  const under13Players = await loadUnder13FlagsForPlayers(pool, playerIds);
+
   const rowInputs: LeaderboardAliasRowInput[] = rows.rows.map((row) => ({
     playerProfileId: row.player_profile_id,
     storedName: row.stored_display_name,
     source: row.stored_source,
   }));
 
-  const pageNeedsFallback = rowInputs.some((row) => !isServedAsStoredGeneratedAlias(row));
+  const teenInputs = rowInputs.filter((row) => !under13Players.has(row.playerProfileId));
+  const pageNeedsFallback = teenInputs.some((row) => !isServedAsStoredGeneratedAlias(row));
+  const teenFallbackIds = teenInputs
+    .filter((row) => !isServedAsStoredGeneratedAlias(row))
+    .map((row) => row.playerProfileId);
   const fallbackDisplayNameByPlayerId = pageNeedsFallback
-    ? await resolveFallbackDisplayNameMapForGame(pool, gameId, await listFallbackPlayerIdsForGame(pool, gameId))
+    ? await resolveFallbackDisplayNameMapForGame(pool, gameId, teenFallbackIds)
     : new Map<string, string>();
 
-  const displayNames = resolveUniqueLeaderboardDisplayNames(rowInputs, fallbackDisplayNameByPlayerId);
+  const teenDisplayNames = resolveUniqueLeaderboardDisplayNames(teenInputs, fallbackDisplayNameByPlayerId);
+  const teenNameByPlayer = new Map<string, string>();
+  teenInputs.forEach((row, index) => {
+    teenNameByPlayer.set(row.playerProfileId, teenDisplayNames[index]!);
+  });
 
-  const entries: RankedLeaderboardRow[] = rows.rows.map((row, index) => ({
-    player_profile_id: row.player_profile_id,
-    rank: row.rank,
-    best_total_reps: row.best_total_reps,
-    leaderboard_display_name: displayNames[index]!,
-  }));
+  const entries: RankedLeaderboardRow[] = [];
+  for (const row of rows.rows) {
+    const input: LeaderboardAliasRowInput = {
+      playerProfileId: row.player_profile_id,
+      storedName: row.stored_display_name,
+      source: row.stored_source,
+    };
+    const isUnder13 = under13Players.has(row.player_profile_id);
+    const leaderboard_display_name = isUnder13
+      ? await resolvePublicLeaderboardAlias(pool, row.player_profile_id, gameId, input, true)
+      : teenNameByPlayer.get(row.player_profile_id)!;
+    entries.push({
+      player_profile_id: row.player_profile_id,
+      rank: row.rank,
+      best_total_reps: row.best_total_reps,
+      leaderboard_display_name,
+    });
+  }
 
   return { entries, total };
 }

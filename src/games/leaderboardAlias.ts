@@ -242,6 +242,12 @@ export async function ensureLeaderboardAlias(
   ) {
     throw new Error("simulated alias failure");
   }
+  const under13Row = await db.query<{ is_under_13: boolean }>(
+    `SELECT is_under_13 FROM player_profiles WHERE id = $1::uuid LIMIT 1`,
+    [playerProfileId],
+  );
+  const isUnder13 = under13Row.rows[0]?.is_under_13 === true;
+
   const existing = await db.query<{ display_name: string; source: string }>(
     `SELECT display_name, source FROM player_game_leaderboard_names
      WHERE player_profile_id = $1::uuid AND game_id = $2::uuid`,
@@ -251,7 +257,7 @@ export async function ensureLeaderboardAlias(
   if (row?.source === "generated" && isAllowlistedGeneratedAlias(row.display_name)) {
     return row.display_name.trim();
   }
-  if (row) {
+  if (row && !isUnder13) {
     return deriveEphemeralLeaderboardAlias(playerProfileId, gameId);
   }
 

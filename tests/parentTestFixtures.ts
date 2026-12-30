@@ -21,7 +21,7 @@ export async function insertParentAccountFixture(
     await pool.query(
       `INSERT INTO parent_accounts (id, household_id, display_name, consent_method, consent_verified_at)
        VALUES ($1::uuid, $2::uuid, $3, $4, now())`,
-      [parentId, householdId, displayName, ConsentMethod.paymentCardVerified],
+      [parentId, householdId, displayName, ConsentMethod.emailPlus],
     );
   } else {
     await pool.query(

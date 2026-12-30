@@ -4,12 +4,12 @@
 
 Under-13 players need **verifiable parental consent** before scores or aliases appear on public surfaces (leaderboard, feed, communities). Teens (`age_band` not under-13) are not gated by household consent.
 
-- **Self-link (internal / invite v0):** child device mints a short-lived link code; parent exchanges it for a `wsp_…` bearer token. Records `consent_method = unverified` — **not** COPPA-verified.
-- **Production path (planned):** third-party VPC calls `consentMethodForSuccessfulVerification({ method, verifier, verifiedAt, vendorRef })` in `internal/privacy/parentConsent.ts` with an explicit `method` from the COPPA-verified subset only.
+- **Self-link (internal / invite v0):** child device mints a short-lived link code; parent exchanges it for a `wsp_…` bearer token. Records `consent_method = unverified` — **not** production VPC.
+- **Production path:** parent-authenticated **email plus** or **text plus** via `/v1/parent/consent/*` → `consent_method` `email_plus` or `text_plus` with `consent_verified_at`.
 
 Trust decisions live in:
 
-- `isCoppaVerifiedConsent(method)` — which methods count as FTC-grade verified
+- `consentMethodSatisfiesUnder13Gate(method)` (alias `isCoppaVerifiedConsent`) — `email_plus` / `text_plus` with `consent_verified_at`
 - `canPublishForPlayer` / `playerPassesPublishGateSql()` — under-13 publish + public visibility
 - `isAllowUnverifiedU13Consent()` — env flag `ALLOW_UNVERIFIED_U13_CONSENT` (exactly `true`); when on, `unverified` counts for the gate and self-link routes are enabled
 
@@ -17,42 +17,63 @@ Trust decisions live in:
 
 | Variable | Values | Effect |
 |----------|--------|--------|
-| `ALLOW_UNVERIFIED_U13_CONSENT` | unset / `true` | Default off. When `true`, enables `POST /v1/households/me/parent-link-code` and `POST /v1/parent/session`, and allows `unverified` consent to satisfy the under-13 gate. `legacy_stub_unverified` never satisfies the gate. |
+| `ALLOW_UNVERIFIED_U13_CONSENT` | unset / `true` | Default off. When `true`, enables self-link routes and allows `unverified` to satisfy the under-13 gate. |
+| `CONSENT_MESSAGE_SENDER` | unset / `memory` | Default **disabled** (503 on consent start). `memory` captures outbound messages in tests. |
+| `CONSENT_FOLLOWUP_DELAY` | ms or seconds | Default 24h. Delay before delayed follow-up confirmation job sends revoke affordance. |
 
 ## Endpoints
 
-### `POST /v1/households/me/parent-link-code`
+### Self-link (invite v0)
 
-- **Auth:** `Authorization: Bearer wst_…` (child device token)
-- **When disabled:** `404` `{ "code": "not_found", … }`
-- **Success `201`:** `{ "code": "<10-char Crockford base32>", "expires_at": "<ISO8601>" }` — plaintext code shown once; stored as SHA-256 hash only. TTL **15 minutes**. New code revokes prior unused codes for the household.
+See previous sections: `POST /v1/households/me/parent-link-code`, `POST /v1/parent/session`.
 
-### `POST /v1/parent/session`
+### Email plus / text plus (production VPC)
 
-- **Auth:** none
-- **Body:** `{ "code": "<string>" }`
-- **When disabled:** `404`
-- **Success `201`:** `{ "parent_token": "wsp_…", "parent_account_id", "household_id", "consent_method": "unverified" }`
-- **Invalid / expired / used / revoked code:** `401` `{ "code": "unauthorized", "message": "Invalid or expired link code" }` (same body for all cases)
-- **Not on** header idempotency allowlist
+All start/confirm (code path) routes require `Authorization: Bearer wsp_…`.
+
+#### `POST /v1/parent/consent/start`
+
+- **Body:** `{ "channel": "email"|"sms", "destination": "<parent email or E.164>", "adult_signal": { "source": "apple_declared_age_range", "age_range": "18+" } }`
+- **422** if `age_range` is not exactly `18+` or adult_signal missing/invalid.
+- **503** `{ "code": "consent_delivery_unavailable" }` when no sender configured.
+- **429** per-IP and per-parent rate limits (same pattern as link codes).
+- Revokes prior pending requests for that parent. Code TTL **30 minutes**.
+
+#### `POST /v1/parent/consent/confirm`
+
+- **Body:** `{ "code": "<string>" }` with parent auth, **or** `{ "link_token": "<string>" }` without auth.
+- Sets `parent_accounts.consent_method` to `email_plus` or `text_plus`, `consent_verified_at`, and schedules `followup_due_at`.
+
+#### `POST /v1/parent/consent/revoke`
+
+- **Body:** `{ "revoke_token": "<string>" }` — no auth. Idempotent. Resets consent to `unverified` and clears `consent_verified_at`; under-13 public surfaces close again.
 
 ### Parent routes (existing)
 
 - **Auth:** `Authorization: Bearer wsp_…` (hashed in `parent_credentials`)
 - **Dev/test only:** `Bearer parent:<uuid>` stub (rejected when `NODE_ENV=production`)
-- Child `wst_…` on parent routes → `403`
+
+## Follow-up job
+
+Send due follow-ups (once each) with revoke tokens:
+
+```bash
+npm run consent:followups
+```
+
+Uses `DATABASE_URL` and `CONSENT_MESSAGE_SENDER` (must be a real provider in production). No Heroku scheduler config in-repo — run on your scheduler/cron.
+
+Implementation: `sendDueConsentFollowups(pool, sender, now)` in `internal/privacy/consentFollowupJob.ts`.
 
 ## Onboarding fields
 
-- `age_source` (optional): `self_declared` (default), `apple_declared`, `apple_confirmed` — stored on `player_profiles`; under-13 gating uses `playerRequiresParentHold(age_band, age_source)` in `src/ageBand.ts`
+- `age_source` on `player_profiles`; under-13 gating uses `playerRequiresParentHold(age_band, age_source)` in `src/ageBand.ts`
 
 ## Approve behavior
 
-`POST /v1/parent/approvals/:id/approve` (dev/test today) always sets approval to `approved`. **Set publish + feed side effects run only when `canPublishForPlayer` is true.** Response includes `sets_published: boolean`.
+`POST /v1/parent/approvals/:id/approve` always sets approval to `approved`. **Set publish + feed side effects run only when `canPublishForPlayer` is true** (confirmed email/text plus, or `unverified` while invite flag is on).
 
 ## Auditing unverified households
-
-Read-only query (requires DB access; no secrets):
 
 ```sql
 SELECT pa.household_id::text,
@@ -67,8 +88,7 @@ GROUP BY pa.id, pa.household_id, pa.created_at
 ORDER BY pa.created_at DESC;
 ```
 
-Uses index `parent_accounts_consent_method` (column `consent_method`).
-
 ## Migrations
 
-`1735067600000_parent-link-credentials-consent.cjs` — `household_link_codes`, `parent_credentials`, `parent_accounts.consent_method` / `consent_verified_at`, `player_profiles.age_source`. Existing `parent_accounts` backfilled to `legacy_stub_unverified`.
+- `1735067600000_parent-link-credentials-consent.cjs` — link codes, credentials, consent columns
+- `1735067700000_parent-consent-email-text-plus.cjs` — `parent_consent_requests`, `email_plus` / `text_plus` on `consent_method` CHECK
