@@ -8,6 +8,12 @@ import {
   resolveLeaderboardDisplayName,
   type LeaderboardAliasRowInput,
 } from "../games/leaderboardAlias.js";
+import {
+  isActiveCommunityMember,
+  loadPrivateGroupNameFieldsForPlayers,
+  loadPublishGateByPlayer,
+  resolvePrivateGroupOverlayName,
+} from "../../internal/privacy/privateGroupDisplayName.js";
 import { loadUnder13FlagsForPlayers, resolvePublicLeaderboardAlias } from "../../internal/privacy/under13PublicProjection.js";
 
 /**
@@ -133,6 +139,47 @@ async function buildDisplayNameMapForVisibleSet(
     );
   }
   return result;
+}
+
+export type CommunityViewerContext = {
+  /** Device-authenticated player; when set and a member of the community, private group names may apply. */
+  viewerPlayerProfileId?: string | null;
+};
+
+async function applyPrivateGroupNameOverlay(
+  pool: Pool,
+  communityId: string,
+  visiblePlayerIds: string[],
+  namesByPlayer: Map<string, string>,
+  viewer: CommunityViewerContext | undefined,
+): Promise<Map<string, string>> {
+  const viewerId = viewer?.viewerPlayerProfileId;
+  if (!viewerId) {
+    return namesByPlayer;
+  }
+  const viewerIsMember = await isActiveCommunityMember(pool, communityId, viewerId);
+  if (!viewerIsMember) {
+    return namesByPlayer;
+  }
+  const privateFields = await loadPrivateGroupNameFieldsForPlayers(pool, visiblePlayerIds);
+  const publishGates = await loadPublishGateByPlayer(pool, visiblePlayerIds);
+  const overlaid = new Map<string, string>();
+  for (const playerId of visiblePlayerIds) {
+    const alias = namesByPlayer.get(playerId);
+    if (!alias) {
+      continue;
+    }
+    overlaid.set(
+      playerId,
+      resolvePrivateGroupOverlayName(
+        alias,
+        privateFields.get(playerId),
+        true,
+        publishGates.get(playerId) === true,
+      ),
+    );
+  }
+  return overlaid;
 }
 
 async function loadPrimaryGameIdByCommunityId(pool: Pool): Promise<Map<string, string>> {
@@ -280,6 +327,7 @@ async function loadVisiblePlayerIdsByCommunityId(pool: Pool): Promise<Map<string
 export async function loadCommunityPublicView(
   pool: Pool,
   communityId: string,
+  viewer?: CommunityViewerContext,
 ): Promise<CommunityPublicView> {
   const gameId = await loadPrimaryCommunityGameId(pool, communityId);
   if (!gameId) {
@@ -301,13 +349,20 @@ export async function loadCommunityPublicView(
   const aliasByPlayer = await loadAliasRowsForPlayers(pool, gameId, visiblePlayerIds);
   const storedGeneratedByGame = await fetchAllStoredGeneratedNamesForGames(pool, [gameId]);
   const under13OnPage = await loadUnder13FlagsForPlayers(pool, visiblePlayerIds);
-  const namesByPlayer = await buildDisplayNameMapForVisibleSet(
+  let namesByPlayer = await buildDisplayNameMapForVisibleSet(
     pool,
     gameId,
     visiblePlayerIds,
     aliasByPlayer,
     storedGeneratedByGame,
     under13OnPage,
+  );
+  namesByPlayer = await applyPrivateGroupNameOverlay(
+    pool,
+    communityId,
+    visiblePlayerIds,
+    namesByPlayer,
+    viewer,
   );
 
   const memberNames = visiblePlayerIds
@@ -340,7 +395,10 @@ export type CommunityListRow = {
 };
 
 /** Batched list stats: query count does not grow with community count. */
-export async function loadCommunityListCatalog(pool: Pool): Promise<CommunityListRow[]> {
+export async function loadCommunityListCatalog(
+  pool: Pool,
+  viewer?: CommunityViewerContext,
+): Promise<CommunityListRow[]> {
   const communities = await pool.query<{ id: string; slug: string; name: string }>(
     `SELECT id::text, slug, name FROM communities ORDER BY name`,
   );
@@ -412,13 +470,20 @@ export async function loadCommunityListCatalog(pool: Pool): Promise<CommunityLis
       const under13ForCommunity = new Set(
         visiblePlayerIds.filter((id) => under13AllVisible.has(id)),
       );
-      const namesByPlayer = await buildDisplayNameMapForVisibleSet(
+      let namesByPlayer = await buildDisplayNameMapForVisibleSet(
         pool,
         gameId,
         visiblePlayerIds,
         aliasByPlayer,
         storedGeneratedByGame,
         under13ForCommunity,
+      );
+      namesByPlayer = await applyPrivateGroupNameOverlay(
+        pool,
+        row.id,
+        visiblePlayerIds,
+        namesByPlayer,
+        viewer,
       );
 
       let current_leader: CommunityLeaderRow | null = null;

@@ -17,6 +17,7 @@ import type { ConsentMessageSender } from "../../internal/privacy/consentMessage
 import { ConsentMethod } from "../../internal/privacy/parentConsent.js";
 import { requireParentPrincipal } from "../../internal/privacy/parentRouteGuard.js";
 import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
+import { clearPrivateGroupNamesForParentAccount } from "./privateGroupNameRoutes.js";
 import { parentConsentStartParentRateLimitPreHandler } from "../middleware/parentConsentRateLimit.js";
 import { parentConsentStartRateLimitByIp } from "../middleware/publicRateLimit.js";
 
@@ -405,6 +406,7 @@ export function registerParentConsentRoutes(
            WHERE id = $1::uuid`,
           [row.parent_account_id, ConsentMethod.revoked, now],
         );
+        await clearPrivateGroupNamesForParentAccount(client, row.parent_account_id);
       }
 
       await client.query("COMMIT");

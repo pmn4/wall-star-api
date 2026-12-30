@@ -18,6 +18,7 @@ import { ensureFeedEventForPostedSet } from "../feed/writeFeedEvent.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 import { registerParentConsentRoutes } from "../parent/consentRoutes.js";
+import { registerPrivateGroupNameRoutes } from "../parent/privateGroupNameRoutes.js";
 import { getConsentMessageSender } from "../parent/consentSender.js";
 
 /** Stub parent approve only in dev/test; unset NODE_ENV is disabled (fail closed). */
@@ -32,6 +33,7 @@ function sendInvalidLinkCode(reply: import("fastify").FastifyReply): void {
 
 export async function registerParentRoutes(app: FastifyInstance): Promise<void> {
   registerParentConsentRoutes(app, getConsentMessageSender);
+  await registerPrivateGroupNameRoutes(app);
 
   app.post(
     "/v1/parent/session",

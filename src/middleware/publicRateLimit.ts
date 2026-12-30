@@ -119,12 +119,20 @@ export async function registerPublicRateLimitPlugin(app: FastifyInstance): Promi
     global: false,
     allowList: () => !rateLimitsEnabledForRequest(),
     addHeadersOnExceeding: { "x-ratelimit-limit": true, "x-ratelimit-remaining": true },
-    addHeaders: { "x-ratelimit-limit": true, "x-ratelimit-remaining": true, "x-ratelimit-reset": true },
-    errorResponseBuilder: (_request, context) =>
-      new ApiError(
+    addHeaders: {
+      "x-ratelimit-limit": true,
+      "x-ratelimit-remaining": true,
+      "x-ratelimit-reset": true,
+      "retry-after": true,
+    },
+    errorResponseBuilder: (_request, context) => {
+      const retryAfterSeconds = Math.max(1, Math.ceil(context.ttl / 1000));
+      return new ApiError(
         ApiErrorCode.rateLimited,
-        `Rate limit exceeded; retry after ${Math.ceil(context.ttl / 1000)} seconds`,
+        `Rate limit exceeded; retry after ${retryAfterSeconds} seconds`,
         429,
-      ),
+        { "Retry-After": String(retryAfterSeconds) },
+      );
+    },
   });
 }
