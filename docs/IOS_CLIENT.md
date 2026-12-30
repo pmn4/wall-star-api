@@ -94,6 +94,64 @@ Server maps `game_id` string to Postgres `games.client_game_id` or `slug` (seed:
 - **HTTP:** `POST /v1/onboarding/claim`
 - **Body:** `display_name`, `age_band`, optional `device_install_id` (UUID), optional `invite_code`, optional `claim_secret` (≥128-bit CSPRNG, e.g. 32 random bytes as base64url; 32–256 chars)
 
+## Parent private group name
+
+Linked parents (`Authorization: Bearer wsp_…`); kid device tokens receive **403** on these routes.
+
+### `PATCH /v1/parent/players/:playerProfileId/private-group-name`
+
+**Body:**
+
+```json
+{
+  "private_group_name_visible": true,
+  "private_group_name": "Jamie"
+}
+```
+
+- `private_group_name_visible` (required boolean): `false` deletes stored name and source server-side in the same update.
+- `private_group_name` (optional string, 1–20 chars trimmed): required when turning visibility on and no name is stored; validation rejects control chars, URLs, emails, and phone-like patterns.
+
+**Response 200:**
+
+```json
+{
+  "player_profile_id": "<uuid>",
+  "private_group_name_visible": true,
+  "private_group_name": "Jamie",
+  "private_group_name_source": "parent"
+}
+```
+
+When visibility is off, `private_group_name` and `private_group_name_source` are `null`.
+
+| HTTP | `code` |
+|------|--------|
+| 400 | `validation_error` |
+| 401 | `unauthorized` |
+| 403 | `forbidden` (device token) |
+| 404 | `not_found` (player not in parent household) |
+| 422 | `validation_error` (visible true without a name) |
+
+### `GET /v1/parent/players/:playerProfileId/private-groups`
+
+Lists communities where members would see the parent-set name (active membership + visibility + consent gate).
+
+**Response 200:**
+
+```json
+{
+  "player_profile_id": "<uuid>",
+  "private_groups": [
+    { "community_id": "<uuid>", "display_name": "Squad title from communities.name" }
+  ]
+}
+```
+
+### Community reads with private names
+
+`GET /v1/communities` and `GET /v1/communities/:communityId` accept an **optional** device `Authorization` header. Without it, responses use aliases only. With a valid `wst_` token, names may show the parent-set label **only** for communities the viewer belongs to (same rules as above). Public game leaderboard, feed, bootstrap, and invite resolve **never** include the parent-set string.
+
 ## Seed parity
 
 | Code | API behavior |

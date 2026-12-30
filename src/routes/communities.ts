@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 
-import { requireDevicePrincipal } from "../auth/deviceToken.js";
+import { requireDevicePrincipal, resolveOptionalDevicePrincipal } from "../auth/deviceToken.js";
 import {
   loadCommunityListCatalog,
   loadCommunityPublicView,
@@ -13,18 +13,28 @@ import {
   publicReadRateLimit,
 } from "../middleware/publicRateLimit.js";
 
-async function sendCommunityList(reply: FastifyReply): Promise<void> {
+async function sendCommunityList(
+  reply: FastifyReply,
+  viewerPlayerProfileId: string | null,
+): Promise<void> {
   const pool = getPool();
-  const communities = await loadCommunityListCatalog(pool);
+  const communities = await loadCommunityListCatalog(pool, {
+    viewerPlayerProfileId,
+  });
   void reply.send({ communities });
 }
 
 /** Public list/detail plus device-authenticated join and leave for squad memberships. */
 export async function registerCommunityRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/v1/communities", { config: { rateLimit: publicReadRateLimit() } }, async (_request, reply) => {
+  app.get("/v1/communities", { config: { rateLimit: publicReadRateLimit() } }, async (request, reply) => {
     try {
-      await sendCommunityList(reply);
-    } catch {
+      const viewer = await resolveOptionalDevicePrincipal(request);
+      await sendCommunityList(reply, viewer?.playerProfileId ?? null);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        return;
+      }
       void reply.status(503).send(errorBody(ApiErrorCode.internal, "Communities unavailable"));
     }
   });
@@ -40,10 +50,12 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
           void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
           return;
         }
+        const viewer = await resolveOptionalDevicePrincipal(request);
         const pool = getPool();
         const { visible_member_count, current_leader, members } = await loadCommunityPublicView(
           pool,
           resolved.id,
+          { viewerPlayerProfileId: viewer?.playerProfileId ?? null },
         );
         void reply.send({
           community: {
@@ -55,7 +67,11 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
             members,
           },
         });
-      } catch {
+      } catch (err) {
+        if (err instanceof ApiError) {
+          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+          return;
+        }
         void reply.status(503).send(errorBody(ApiErrorCode.internal, "Community unavailable"));
       }
     },

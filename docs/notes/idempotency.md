@@ -23,6 +23,7 @@ These routes implement their own idempotency or proof semantics:
 | `POST /v1/onboarding/claim` | Device install lock + bearer / `claim_secret` replay proof |
 | `POST /v1/parent/approvals/:requestId/approve` | Approval row state machine |
 | `POST /v1/invites` / `POST /v1/invites/:id/retry` | Not allowlisted; responses can include invite codes |
+| `PATCH /v1/parent/players/:playerProfileId/private-group-name` | Not allowlisted (parent household mutation) |
 
 ## Allowlisted routes (today)
 

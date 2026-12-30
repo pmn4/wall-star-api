@@ -58,3 +58,17 @@ export async function requireDevicePrincipal(request: FastifyRequest): Promise<D
     playerProfileId: row.player_profile_id,
   };
 }
+
+/**
+ * When Authorization is absent, returns null (anonymous read).
+ * When present, requires a valid device token (invalid → unauthorized).
+ */
+export async function resolveOptionalDevicePrincipal(
+  request: FastifyRequest,
+): Promise<DevicePrincipal | null> {
+  const auth = request.headers.authorization;
+  if (!auth?.trim()) {
+    return null;
+  }
+  return requireDevicePrincipal(request);
+}

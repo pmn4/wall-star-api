@@ -115,3 +115,23 @@ Real email and SMS require a provider (costs money). Engineering ships a **disab
 Stub / self-link `unverified` consent remains behind `ALLOW_UNVERIFIED_U13_CONSENT` for invite-only v0 only.
 
 `POST /v1/parent/credentials/revoke` invalidates parent bearer tokens only; it does **not** change `parent_accounts.consent_method` or withdraw VPC.
+
+## Private group display name (owner decision, Dec 30)
+
+A linked parent may set a **recognizable display name** for their child that appears **only** on private group surfaces (community member lists and community-scoped leader stats), never on public leaderboard, feed, bootstrap, or invite resolve.
+
+| Storage (`player_profiles`) | Semantics |
+|-----------------------------|-----------|
+| `private_group_name` | Parent-set string (max 20 chars); **deleted** when visibility is turned off or VPC is revoked |
+| `private_group_name_source` | `parent` when a name is stored; cleared with the name |
+| `private_group_name_visible` | Default **false**; independent of `show_display_name_publicly` / household `leaderboard_opt_in` |
+
+**Write:** `PATCH /v1/parent/players/:playerProfileId/private-group-name` with `wsp_` auth (same guard as other `/v1/parent` routes). Device tokens get **403**. `private_group_name_visible: false` clears name + source in one update. Turning visibility back on requires a new `private_group_name` (or an existing stored name); otherwise **422**.
+
+**Read:** Unauthenticated `GET /v1/communities` and `GET /v1/communities/:id` always resolve aliases. When the client sends a valid **`Authorization: Bearer wst_…`** and that player is an **active** `community_memberships` row for the community, member names and `current_leader.leaderboard_display_name` may show the parent-set name if visibility is on, consent passes `canPublishForPlayer`, and `private_group_name_source = parent`. Non-members never see it, even with a device token.
+
+**Parent UX helper:** `GET /v1/parent/players/:playerProfileId/private-groups` lists communities (id + community `name`) where the name would actually appear to members — i.e. active membership, visibility on, parent-sourced name, and consent gate satisfied. A **private group** here means any community/team with an active membership row (not left).
+
+**Revoke:** `POST /v1/parent/consent/revoke` sets `private_group_name_visible = false` and clears name/source for all players in the household, then busts lobby stats cache.
+
+**Open legal question:** Counsel should confirm whether showing a parent-chosen name **inside** a membership-only community view is a Rule **disclosure** under email-plus / text-plus consent (compare to public alias-only payloads above).
