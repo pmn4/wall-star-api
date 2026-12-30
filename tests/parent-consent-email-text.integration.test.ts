@@ -354,7 +354,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       payload: { game_id: SEED_GAME, community_id: WOLVES_COMMUNITY_ID },
     });
     expect(inviteRes.statusCode).toBe(201);
-    const code = (inviteRes.json() as { code: string }).code;
+    const code = (inviteRes.json() as { invite: { code: string } }).invite.code;
     const publicInvite = await app.inject({ method: "GET", url: `/v1/invites/resolve/${code}` });
     expect(publicInvite.statusCode).toBe(200);
     const inviteJson = (publicInvite.json() as { invite: Record<string, unknown> }).invite;
