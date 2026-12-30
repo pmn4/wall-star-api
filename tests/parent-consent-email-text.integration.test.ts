@@ -24,8 +24,10 @@ import {
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { getPool } from "../src/db.js";
 import {
+  expectNoPrivateIdentityFieldsOnLeaderboardPages,
   expectSeedLeaderboardReps,
   findSeedLeaderboardEntryByReps,
+  findSeedLeaderboardEntryByRepsWithFullScan,
 } from "./leaderboardMarkerLookup.js";
 import { resetConsentMessageSenderForTests } from "../src/parent/consentSender.js";
 import { resetParentConsentRateLimitBucketsForTest } from "../src/middleware/parentConsentRateLimit.js";
@@ -35,7 +37,6 @@ import {
   snapshotConsentFlags,
   type ConsentFlagSnapshot,
 } from "./consentFlagEnv.js";
-import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 import { insertParentWithWspToken } from "./parentTestFixtures.js";
 
@@ -328,16 +329,17 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     await enablePublicVisibility(teen.household_id, teen.player_profile_id);
     await postSet(teen.device_token, teen.player_profile_id, teenReps);
 
-    const kidRow = await findSeedLeaderboardEntryByReps<Record<string, unknown>>(
-      app,
-      SEED_GAME,
-      markerReps,
-    );
+    const { entry: kidRow, pages: leaderboardPages } =
+      await findSeedLeaderboardEntryByRepsWithFullScan<Record<string, unknown>>(
+        app,
+        SEED_GAME,
+        markerReps,
+      );
     expect(kidRow).toBeDefined();
     assertExactObjectKeys(kidRow as Record<string, unknown>, UNDER13_LEADERBOARD_ENTRY_KEYS);
     expect(GENERATED_LEADERBOARD_ALIAS_PATTERN.test(String(kidRow?.leaderboard_display_name))).toBe(true);
     expect(String(kidRow?.leaderboard_display_name)).not.toBe(secretName);
-    expectNoPrivateIdentityFields({ entries: [kidRow] }, secretName);
+    expectNoPrivateIdentityFieldsOnLeaderboardPages(leaderboardPages, secretName);
 
     const teenRow = await findSeedLeaderboardEntryByReps<Record<string, unknown>>(
       app,

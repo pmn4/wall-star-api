@@ -143,7 +143,9 @@ describe("leaderboard alias provenance (integration)", () => {
     const firstPass = resolveUniqueLeaderboardDisplayNames(rows, fallbackMap, gameId);
     const secondPass = resolveUniqueLeaderboardDisplayNames(rows, fallbackMap, gameId);
     players.forEach((playerProfileId, index) => {
-      expect(firstPass[index]).toBe(fallbackMap.get(playerProfileId)!);
+      const ephemeral = deriveEphemeralLeaderboardAlias(playerProfileId, gameId);
+      expect(firstPass[index]).toBe(ephemeral);
+      expect(fallbackMap.get(playerProfileId)).toBe(ephemeral);
     });
     expect(new Set(firstPass).size).toBe(players.length);
     expect(secondPass).toEqual(firstPass);
