@@ -83,9 +83,11 @@ async function buildDisplayNameMapForVisibleSet(
   visiblePlayerIds: string[],
   aliasByPlayer: ReadonlyMap<string, AliasStorageRow>,
   storedGeneratedByGame: ReadonlyMap<string, Set<string>>,
+  under13PlayersPreloaded?: Set<string>,
 ): Promise<Map<string, string>> {
   const sortedVisible = [...visiblePlayerIds].sort();
-  const under13Players = await loadUnder13FlagsForPlayers(pool, sortedVisible);
+  const under13Players =
+    under13PlayersPreloaded ?? (await loadUnder13FlagsForPlayers(pool, sortedVisible));
   const teenVisible = sortedVisible.filter((id) => !under13Players.has(id));
   const fallbackIds = teenVisible.filter((playerId) => {
     const stored = aliasByPlayer.get(playerId);
@@ -298,12 +300,14 @@ export async function loadCommunityPublicView(
   const leaderRow = await loadLeaderRowForCommunity(pool, communityId);
   const aliasByPlayer = await loadAliasRowsForPlayers(pool, gameId, visiblePlayerIds);
   const storedGeneratedByGame = await fetchAllStoredGeneratedNamesForGames(pool, [gameId]);
+  const under13OnPage = await loadUnder13FlagsForPlayers(pool, visiblePlayerIds);
   const namesByPlayer = await buildDisplayNameMapForVisibleSet(
     pool,
     gameId,
     visiblePlayerIds,
     aliasByPlayer,
     storedGeneratedByGame,
+    under13OnPage,
   );
 
   const memberNames = visiblePlayerIds
@@ -370,6 +374,9 @@ export async function loadCommunityListCatalog(pool: Pool): Promise<CommunityLis
     });
   }
 
+  const allVisiblePlayerIds = [...visibleByCommunity.values()].flat();
+  const under13AllVisible = await loadUnder13FlagsForPlayers(pool, allVisiblePlayerIds);
+
   return Promise.all(
     communities.rows.map(async (row) => {
       const visiblePlayerIds = visibleByCommunity.get(row.id) ?? [];
@@ -402,12 +409,16 @@ export async function loadCommunityListCatalog(pool: Pool): Promise<CommunityLis
           aliasByPlayer.set(playerId, stored);
         }
       }
+      const under13ForCommunity = new Set(
+        visiblePlayerIds.filter((id) => under13AllVisible.has(id)),
+      );
       const namesByPlayer = await buildDisplayNameMapForVisibleSet(
         pool,
         gameId,
         visiblePlayerIds,
         aliasByPlayer,
         storedGeneratedByGame,
+        under13ForCommunity,
       );
 
       let current_leader: CommunityLeaderRow | null = null;

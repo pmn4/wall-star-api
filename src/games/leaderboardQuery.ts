@@ -142,11 +142,8 @@ export async function rankPublishedLeaderboard(
 
   const teenInputs = rowInputs.filter((row) => !under13Players.has(row.playerProfileId));
   const pageNeedsFallback = teenInputs.some((row) => !isServedAsStoredGeneratedAlias(row));
-  const teenFallbackIds = teenInputs
-    .filter((row) => !isServedAsStoredGeneratedAlias(row))
-    .map((row) => row.playerProfileId);
   const fallbackDisplayNameByPlayerId = pageNeedsFallback
-    ? await resolveFallbackDisplayNameMapForGame(pool, gameId, teenFallbackIds)
+    ? await resolveFallbackDisplayNameMapForGame(pool, gameId, await listFallbackPlayerIdsForGame(pool, gameId))
     : new Map<string, string>();
 
   const teenDisplayNames = resolveUniqueLeaderboardDisplayNames(teenInputs, fallbackDisplayNameByPlayerId);

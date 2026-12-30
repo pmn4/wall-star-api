@@ -250,6 +250,20 @@ export function registerParentConsentRoutes(
 
       const row = pending.rows[0];
       if (!row) {
+        if (code) {
+          const replay = await client.query<{ id: string }>(
+            `SELECT id::text FROM parent_consent_requests
+             WHERE code_hash = $1 AND confirmed_at IS NOT NULL
+             ${parentAccountId ? "AND parent_account_id = $2::uuid" : ""}
+             LIMIT 1`,
+            parentAccountId ? [hashConsentCode(code), parentAccountId] : [hashConsentCode(code)],
+          );
+          if (replay.rows[0]) {
+            await client.query("ROLLBACK");
+            void reply.status(409).send(errorBody(ApiErrorCode.conflict, "Consent request already confirmed"));
+            return;
+          }
+        }
         await client.query("ROLLBACK");
         void reply.status(401).send(errorBody(ApiErrorCode.unauthorized, "Invalid or expired consent request"));
         return;

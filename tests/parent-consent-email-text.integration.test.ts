@@ -33,6 +33,7 @@ import {
 } from "./consentFlagEnv.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
+import { insertParentWithWspToken } from "./parentTestFixtures.js";
 
 const SEED_GAME = "game-team-wed";
 
@@ -113,23 +114,6 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     return res.json() as { player_profile_id: string; household_id: string; device_token: string };
   }
 
-  async function selfLinkParent(deviceToken: string) {
-    const link = await app.inject({
-      method: "POST",
-      url: "/v1/households/me/parent-link-code",
-      headers: { authorization: `Bearer ${deviceToken}` },
-    });
-    expect(link.statusCode).toBe(201);
-    const { code } = link.json() as { code: string };
-    const session = await app.inject({
-      method: "POST",
-      url: "/v1/parent/session",
-      payload: { code },
-    });
-    expect(session.statusCode).toBe(201);
-    return session.json() as { parent_token: string; parent_account_id: string };
-  }
-
   async function enablePublicVisibility(householdId: string, playerId: string) {
     await pool.query(
       `UPDATE parent_settings SET leaderboard_opt_in = true, feed_visible_to_friends = false
@@ -160,7 +144,10 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     });
   }
 
-  async function confirmEmailPlus(parentToken: string, email = "parent@example.com") {
+  async function confirmEmailPlus(
+    parentToken: string,
+    email = "parent@example.com",
+  ): Promise<{ consent_method: string }> {
     const start = await app.inject({
       method: "POST",
       url: "/v1/parent/consent/start",
@@ -187,14 +174,14 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
   it("under-13 publishes only after confirmed parent consent", async () => {
     if (skip) return;
-    setAllowUnverifiedU13Consent(true);
+    setAllowUnverifiedU13Consent(false);
     enableMemorySender();
     const markerReps = 71_000 + Math.floor(Math.random() * 500);
     const kid = await claimUnder13("Consent Gate Kid");
     await enablePublicVisibility(kid.household_id, kid.player_profile_id);
     await postSet(kid.device_token, kid.player_profile_id, markerReps);
 
-    const { parent_token } = await selfLinkParent(kid.device_token);
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
 
     const approvePending = await app.inject({
       method: "POST",
@@ -280,7 +267,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
   it("under-13 public payload contains only alias and stats", async () => {
     if (skip) return;
-    setAllowUnverifiedU13Consent(true);
+    setAllowUnverifiedU13Consent(false);
     enableMemorySender();
     const secretName = `SecretKid_${randomUUID().slice(0, 8)}`;
     const markerReps = 72_000 + Math.floor(Math.random() * 500);
@@ -294,7 +281,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       [kid.player_profile_id, SEED_GAME, secretName],
     );
     await postSet(kid.device_token, kid.player_profile_id, markerReps);
-    const { parent_token } = await selfLinkParent(kid.device_token);
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
     await confirmEmailPlus(parent_token);
     await app.inject({
       method: "POST",
@@ -364,7 +351,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     });
     expect(inviteRes.statusCode).toBe(201);
     const code = (inviteRes.json() as { code: string }).code;
-    const publicInvite = await app.inject({ method: "GET", url: `/v1/invites/${code}` });
+    const publicInvite = await app.inject({ method: "GET", url: `/v1/invites/resolve/${code}` });
     const inviteJson = publicInvite.json() as Record<string, unknown>;
     assertExactObjectKeys(inviteJson, UNDER13_PUBLIC_INVITE_KEYS);
     expect(String(inviteJson.inviter_name)).not.toBe(secretName);
@@ -375,10 +362,10 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
   it("rejects adult_signal other than 18+ with 422", async () => {
     if (skip) return;
-    setAllowUnverifiedU13Consent(true);
+    setAllowUnverifiedU13Consent(false);
     enableMemorySender();
     const kid = await claimUnder13("Adult Signal");
-    const { parent_token } = await selfLinkParent(kid.device_token);
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
     const res = await app.inject({
       method: "POST",
       url: "/v1/parent/consent/start",
@@ -394,10 +381,10 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
   it("consent code is single-use and new start revokes prior pending", async () => {
     if (skip) return;
-    setAllowUnverifiedU13Consent(true);
+    setAllowUnverifiedU13Consent(false);
     enableMemorySender();
     const kid = await claimUnder13("Code Rules");
-    const { parent_token } = await selfLinkParent(kid.device_token);
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
     await app.inject({
       method: "POST",
       url: "/v1/parent/consent/start",
@@ -445,11 +432,11 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
   it("sends follow-up exactly once after delay", async () => {
     if (skip) return;
-    setAllowUnverifiedU13Consent(true);
+    setAllowUnverifiedU13Consent(false);
     enableMemorySender();
     process.env.CONSENT_FOLLOWUP_DELAY = "1";
     const kid = await claimUnder13("Followup");
-    const { parent_token } = await selfLinkParent(kid.device_token);
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
     await app.inject({
       method: "POST",
       url: "/v1/parent/consent/start",
@@ -478,10 +465,10 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
   it("revoke token is idempotent", async () => {
     if (skip) return;
-    setAllowUnverifiedU13Consent(true);
+    setAllowUnverifiedU13Consent(false);
     enableMemorySender();
     const kid = await claimUnder13("Revoke");
-    const { parent_token } = await selfLinkParent(kid.device_token);
+    const { parentToken: parent_token, parentAccountId } = await insertParentWithWspToken(pool, kid.household_id);
     await confirmEmailPlus(parent_token);
     await sendDueConsentFollowups(pool, getTestConsentMessageSender(), new Date(Date.now() + 86_400_000));
     const revokeToken = getTestConsentMessageSender().followups[0]!.revokeToken;
@@ -498,8 +485,8 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     });
     expect(second.statusCode).toBe(200);
     const method = await pool.query<{ consent_method: string }>(
-      `SELECT consent_method FROM parent_accounts WHERE household_id = $1::uuid LIMIT 1`,
-      [kid.household_id],
+      `SELECT consent_method FROM parent_accounts WHERE id = $1::uuid LIMIT 1`,
+      [parentAccountId],
     );
     expect(method.rows[0]?.consent_method).toBe(ConsentMethod.unverified);
   });
@@ -508,9 +495,9 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     if (skip) return;
     delete process.env.CONSENT_MESSAGE_SENDER;
     resetConsentMessageSenderForTests();
-    setAllowUnverifiedU13Consent(true);
+    setAllowUnverifiedU13Consent(false);
     const kid = await claimUnder13("Disabled Sender");
-    const { parent_token } = await selfLinkParent(kid.device_token);
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
     const res = await app.inject({
       method: "POST",
       url: "/v1/parent/consent/start",
@@ -527,12 +514,12 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
   it("rate limits consent start per parent", async () => {
     if (skip) return;
-    setAllowUnverifiedU13Consent(true);
+    setAllowUnverifiedU13Consent(false);
     enableMemorySender();
     process.env.ENABLE_RATE_LIMITS_IN_TEST = "1";
     process.env.PARENT_CONSENT_START_PARENT_RATE_LIMIT_MAX = "2";
     const kid = await claimUnder13("Rate Limit");
-    const { parent_token } = await selfLinkParent(kid.device_token);
+    const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
     const body = {
       channel: "email",
       destination: "rate@example.com",
