@@ -114,7 +114,7 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
   app.post("/v1/parent/credentials/revoke", async (request, reply) => {
     let principal;
     try {
-      principal = await requireParentPrincipal(request, reply, { allowRevokedCredential: true });
+      principal = await requireParentPrincipal(request, reply);
     } catch (err) {
       if (err instanceof ApiError) {
         void reply.status(err.statusCode).send(errorBody(err.code, err.message));

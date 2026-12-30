@@ -11,10 +11,36 @@ type Bucket = { count: number; resetAt: number };
 
 const deviceBuckets = new Map<string, Bucket>();
 
+function maxDeviceBuckets(): number {
+  return Number(
+    process.env.PARENT_LINK_CODE_DEVICE_BUCKET_MAX ??
+      String(config.rateLimit.parentLinkCodeDeviceBucketMax),
+  );
+}
+
 function evictExpiredDeviceBuckets(now: number): void {
   for (const [key, bucket] of deviceBuckets) {
     if (now >= bucket.resetAt) {
       deviceBuckets.delete(key);
+    }
+  }
+}
+
+/** Drop oldest entries until there is room for a new key; never evict `reservedKey`. */
+function evictOldestDeviceBucketsUntilUnderCap(reservedKey: string): void {
+  const cap = maxDeviceBuckets();
+  while (deviceBuckets.size >= cap) {
+    let deleted = false;
+    for (const key of deviceBuckets.keys()) {
+      if (key === reservedKey) {
+        continue;
+      }
+      deviceBuckets.delete(key);
+      deleted = true;
+      break;
+    }
+    if (!deleted) {
+      break;
     }
   }
 }
@@ -49,7 +75,11 @@ export async function parentLinkCodeDeviceRateLimitPreHandler(
   const now = Date.now();
   evictExpiredDeviceBuckets(now);
   let bucket = deviceBuckets.get(key);
+  const isNewKey = !bucket;
   if (!bucket || now >= bucket.resetAt) {
+    if (isNewKey) {
+      evictOldestDeviceBucketsUntilUnderCap(key);
+    }
     bucket = { count: 0, resetAt: now + windowMs };
     deviceBuckets.set(key, bucket);
   }
@@ -77,4 +107,15 @@ export function parentLinkCodeDeviceRateLimitBucketCountForTest(): number {
     return 0;
   }
   return deviceBuckets.size;
+}
+
+/** Test-only: mark every bucket expired so the next request sweeps them. */
+export function expireAllParentLinkCodeDeviceRateLimitBucketsForTest(): void {
+  if (config.nodeEnv !== "test") {
+    return;
+  }
+  const now = Date.now();
+  for (const bucket of deviceBuckets.values()) {
+    bucket.resetAt = now - 1;
+  }
 }

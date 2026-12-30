@@ -53,6 +53,10 @@ export const config = {
     parentLinkCodeDeviceMax: Number(process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_MAX ?? "5"),
     parentLinkCodeDeviceWindow:
       process.env.PARENT_LINK_CODE_DEVICE_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** Max entries in the in-memory parent link-code per-device bucket map. */
+    parentLinkCodeDeviceBucketMax: Number(
+      process.env.PARENT_LINK_CODE_DEVICE_BUCKET_MAX ?? "10000",
+    ),
   },
   admin: {
     cookieName: "wallstar_admin_session",

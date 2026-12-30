@@ -393,7 +393,7 @@ describe("parent link, session, consent gate (integration)", () => {
       url: "/v1/parent/credentials/revoke",
       headers: { authorization: `Bearer ${wsp}` },
     });
-    expect(revokeAgain.statusCode).toBe(204);
+    expect(revokeAgain.statusCode).toBe(401);
 
     const revoked = await app.inject({
       method: "GET",
@@ -401,6 +401,52 @@ describe("parent link, session, consent gate (integration)", () => {
       headers: { authorization: `Bearer ${wsp}` },
     });
     expect(revoked.statusCode).toBe(401);
+  });
+
+  it("revoked wsp token cannot revoke all:true; other live credentials remain", async () => {
+    if (skip) return;
+    setAllowUnverifiedU13Consent(true);
+    const kid = await claimUnder13("Revoke All Blocked");
+    const session = await selfLinkParent(kid.device_token);
+    const { parent_token: wsp, parent_account_id: parentId } = session.json() as {
+      parent_token: string;
+      parent_account_id: string;
+    };
+    const { mintParentToken } = await import("../src/auth/parentToken.js");
+    const second = mintParentToken();
+    await pool.query(
+      `INSERT INTO parent_credentials (parent_account_id, token_hash) VALUES ($1::uuid, $2)`,
+      [parentId, second.tokenHash],
+    );
+
+    const revokeSelf = await app.inject({
+      method: "POST",
+      url: "/v1/parent/credentials/revoke",
+      headers: { authorization: `Bearer ${wsp}` },
+    });
+    expect(revokeSelf.statusCode).toBe(204);
+
+    const revokeAllWithDeadToken = await app.inject({
+      method: "POST",
+      url: "/v1/parent/credentials/revoke",
+      headers: { authorization: `Bearer ${wsp}` },
+      payload: { all: true },
+    });
+    expect(revokeAllWithDeadToken.statusCode).toBe(401);
+
+    const stillLive = await pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM parent_credentials
+       WHERE parent_account_id = $1::uuid AND revoked_at IS NULL`,
+      [parentId],
+    );
+    expect(stillLive.rows[0]?.count).toBe("1");
+
+    const secondStillWorks = await app.inject({
+      method: "GET",
+      url: "/v1/parent/settings",
+      headers: { authorization: `Bearer ${second.token}` },
+    });
+    expect(secondStillWorks.statusCode).toBe(501);
   });
 
   it("revoke with all:true revokes every credential on the parent account", async () => {
