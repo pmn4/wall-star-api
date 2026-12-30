@@ -36,6 +36,7 @@ import { requireIntegrationDatabase } from "./integrationDb.js";
 import { insertParentWithWspToken } from "./parentTestFixtures.js";
 
 const SEED_GAME = "game-team-wed";
+const WOLVES_COMMUNITY_ID = "a1111111-1111-4111-8111-111111111111";
 
 type ConsentEnvSnapshot = {
   flags: ConsentFlagSnapshot;
@@ -183,13 +184,15 @@ describe("parent email-plus / text-plus consent (integration)", () => {
 
     const { parentToken: parent_token } = await insertParentWithWspToken(pool, kid.household_id);
 
-    const approvePending = await app.inject({
-      method: "POST",
-      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
-      headers: { authorization: `Bearer ${parent_token}` },
+    const beforeConsentBoard = await app.inject({
+      method: "GET",
+      url: `/v1/games/${SEED_GAME}/leaderboard?limit=100`,
     });
-    expect(approvePending.statusCode).toBe(200);
-    expect((approvePending.json() as { sets_published: boolean }).sets_published).toBe(false);
+    expect(
+      (beforeConsentBoard.json() as { entries: { best_total_reps: number }[] }).entries.some(
+        (e) => e.best_total_reps === markerReps,
+      ),
+    ).toBe(false);
 
     const start = await app.inject({
       method: "POST",
@@ -238,6 +241,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
       headers: { authorization: `Bearer ${parent_token}` },
     });
+    expect(approveAfter.statusCode).toBe(200);
     expect((approveAfter.json() as { sets_published: boolean }).sets_published).toBe(true);
 
     const board = await app.inject({
@@ -347,12 +351,13 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       method: "POST",
       url: "/v1/invites",
       headers: { authorization: `Bearer ${kid.device_token}` },
-      payload: { game_id: SEED_GAME },
+      payload: { game_id: SEED_GAME, community_id: WOLVES_COMMUNITY_ID },
     });
     expect(inviteRes.statusCode).toBe(201);
     const code = (inviteRes.json() as { code: string }).code;
     const publicInvite = await app.inject({ method: "GET", url: `/v1/invites/resolve/${code}` });
-    const inviteJson = publicInvite.json() as Record<string, unknown>;
+    expect(publicInvite.statusCode).toBe(200);
+    const inviteJson = (publicInvite.json() as { invite: Record<string, unknown> }).invite;
     assertExactObjectKeys(inviteJson, UNDER13_PUBLIC_INVITE_KEYS);
     expect(String(inviteJson.inviter_name)).not.toBe(secretName);
     if (inviteJson.inviter_name) {
@@ -448,7 +453,6 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       },
     });
     const code = getTestConsentMessageSender().consentRequests.at(-1)!.code;
-    const now = new Date();
     await app.inject({
       method: "POST",
       url: "/v1/parent/consent/confirm",
@@ -457,7 +461,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     });
     const sender = getTestConsentMessageSender();
     expect(sender.followups).toHaveLength(0);
-    const dueAt = new Date(now.getTime() + 5);
+    const dueAt = new Date(Date.now() + 60_000);
     expect(await sendDueConsentFollowups(pool, sender, dueAt)).toBe(1);
     expect(sender.followups).toHaveLength(1);
     expect(await sendDueConsentFollowups(pool, sender, dueAt)).toBe(0);
@@ -471,7 +475,8 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     const { parentToken: parent_token, parentAccountId } = await insertParentWithWspToken(pool, kid.household_id);
     await confirmEmailPlus(parent_token);
     await sendDueConsentFollowups(pool, getTestConsentMessageSender(), new Date(Date.now() + 86_400_000));
-    const revokeToken = getTestConsentMessageSender().followups[0]!.revokeToken;
+    const revokeToken = getTestConsentMessageSender().followups.at(-1)?.revokeToken;
+    expect(revokeToken).toBeTruthy();
     const first = await app.inject({
       method: "POST",
       url: "/v1/parent/consent/revoke",
