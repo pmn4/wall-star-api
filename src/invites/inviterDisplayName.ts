@@ -4,7 +4,9 @@ import { playerPassesPublishGateSql } from "../../internal/privacy/canPublishFor
 import {
   isServedAsStoredGeneratedAlias,
   resolveFallbackDisplayNameMapForGame,
+  type LeaderboardAliasRowInput,
 } from "../games/leaderboardAlias.js";
+import { isPlayerUnder13, resolvePublicLeaderboardAlias } from "../../internal/privacy/under13PublicProjection.js";
 
 type Db = Pool | PoolClient;
 
@@ -53,13 +55,16 @@ export async function resolveInviterLeaderboardDisplayName(
   gameId: string,
 ): Promise<string> {
   const row = await loadAliasRow(db, playerProfileId, gameId);
-  if (
-    isServedAsStoredGeneratedAlias({
-      playerProfileId,
-      storedName: row?.display_name,
-      source: row?.source,
-    })
-  ) {
+  const input: LeaderboardAliasRowInput = {
+    playerProfileId,
+    storedName: row?.display_name,
+    source: row?.source,
+  };
+  const isUnder13 = await isPlayerUnder13(db, playerProfileId);
+  if (isUnder13) {
+    return resolvePublicLeaderboardAlias(db, playerProfileId, gameId, input, true);
+  }
+  if (isServedAsStoredGeneratedAlias(input)) {
     return row!.display_name!.trim();
   }
   const fallbackMap = await resolveFallbackDisplayNameMapForGame(db, gameId, [playerProfileId]);

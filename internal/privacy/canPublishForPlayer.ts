@@ -1,17 +1,13 @@
 import type { Pool, PoolClient } from "pg";
 
 import { isAllowUnverifiedU13Consent } from "../../src/config/allowUnverifiedU13Consent.js";
-import { ConsentMethod, isCoppaVerifiedConsent } from "./parentConsent.js";
+import { ConsentMethod, consentMethodSatisfiesUnder13Gate } from "./parentConsent.js";
 
 type Db = Pool | PoolClient;
 
 /** consent_method values that satisfy the under-13 household gate (legacy_stub never counts). */
 export function consentMethodsPassingUnder13PublishGate(): string[] {
-  const methods: string[] = [
-    ConsentMethod.paymentCardVerified,
-    ConsentMethod.governmentIdVerified,
-    ConsentMethod.knowledgeBasedVerified,
-  ];
+  const methods: string[] = [ConsentMethod.emailPlus, ConsentMethod.textPlus];
   if (isAllowUnverifiedU13Consent()) {
     methods.push(ConsentMethod.unverified);
   }
@@ -22,20 +18,26 @@ export async function householdPassesUnder13PublishGate(db: Db, householdId: str
   const allowed = consentMethodsPassingUnder13PublishGate();
   const res = await db.query(
     `SELECT 1 FROM parent_accounts
-     WHERE household_id = $1::uuid AND consent_method = ANY($2::text[])
+     WHERE household_id = $1::uuid
+       AND consent_method = ANY($2::text[])
+       AND (
+         consent_method = 'unverified'
+         OR consent_verified_at IS NOT NULL
+       )
      LIMIT 1`,
     [householdId, allowed],
   );
   return (res.rowCount ?? 0) > 0;
 }
 
-/** @deprecated name retained for callers that mean COPPA-verified only */
 export async function householdHasCoppaVerifiedConsent(db: Db, householdId: string): Promise<boolean> {
-  const res = await db.query<{ consent_method: string }>(
-    `SELECT consent_method FROM parent_accounts WHERE household_id = $1::uuid`,
+  const res = await db.query<{ consent_method: string; consent_verified_at: Date | null }>(
+    `SELECT consent_method, consent_verified_at FROM parent_accounts WHERE household_id = $1::uuid`,
     [householdId],
   );
-  return res.rows.some((row) => isCoppaVerifiedConsent(row.consent_method));
+  return res.rows.some(
+    (row) => consentMethodSatisfiesUnder13Gate(row.consent_method) && row.consent_verified_at != null,
+  );
 }
 
 export async function canPublishForPlayer(db: Db, playerProfileId: string): Promise<boolean> {
@@ -61,5 +63,9 @@ export function playerPassesPublishGateSql(): string {
   SELECT 1 FROM parent_accounts pa_coppa
   WHERE pa_coppa.household_id = pp.household_id
     AND pa_coppa.consent_method IN (${list})
+    AND (
+      pa_coppa.consent_method = 'unverified'
+      OR pa_coppa.consent_verified_at IS NOT NULL
+    )
 ))`;
 }

@@ -70,6 +70,28 @@ export function parentSessionRateLimitByIp(): { max: number; timeWindow: string 
   };
 }
 
+export function parentConsentStartRateLimitByIp(): { max: number; timeWindow: string } {
+  return {
+    max: Number(
+      process.env.PARENT_CONSENT_START_RATE_LIMIT_MAX ?? String(config.rateLimit.parentConsentStartMax),
+    ),
+    timeWindow:
+      process.env.PARENT_CONSENT_START_RATE_LIMIT_WINDOW ?? config.rateLimit.parentConsentStartWindow,
+  };
+}
+
+export function parentConsentStartRateLimitByParent(): { max: number; timeWindow: string } {
+  return {
+    max: Number(
+      process.env.PARENT_CONSENT_START_PARENT_RATE_LIMIT_MAX ??
+        String(config.rateLimit.parentConsentStartParentMax),
+    ),
+    timeWindow:
+      process.env.PARENT_CONSENT_START_PARENT_RATE_LIMIT_WINDOW ??
+      config.rateLimit.parentConsentStartParentWindow,
+  };
+}
+
 export function parentLinkCodeRateLimitByIp(): { max: number; timeWindow: string } {
   return {
     max: Number(

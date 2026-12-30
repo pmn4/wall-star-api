@@ -14,6 +14,7 @@ export const ApiErrorCode = {
   parentApprovalRequired: "parent_approval_required",
   inviteExpired: "invite_expired",
   alreadyClaimed: "already_claimed",
+  consentDeliveryUnavailable: "consent_delivery_unavailable",
 } as const;
 
 export type ApiErrorCode = (typeof ApiErrorCode)[keyof typeof ApiErrorCode];

@@ -197,7 +197,7 @@ describe("parent link, session, consent gate (integration)", () => {
     expect((feedBody.items ?? []).some((e) => e.set?.rep_count === markerReps)).toBe(false);
   });
 
-  it("under-13 player with COPPA-verified parent in household can publish and appears on public leaderboard and feed", async () => {
+  it("under-13 player with email_plus-verified parent in household can publish and appears on public leaderboard and feed", async () => {
     if (skip) return;
     setAllowUnverifiedU13Consent(false);
     const markerReps = 62_000 + Math.floor(Math.random() * 500);

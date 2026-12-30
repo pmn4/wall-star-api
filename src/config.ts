@@ -57,6 +57,13 @@ export const config = {
     parentLinkCodeDeviceBucketMax: Number(
       process.env.PARENT_LINK_CODE_DEVICE_BUCKET_MAX ?? "10000",
     ),
+    /** POST /v1/parent/consent/start (per client IP). */
+    parentConsentStartMax: Number(process.env.PARENT_CONSENT_START_RATE_LIMIT_MAX ?? "10"),
+    parentConsentStartWindow: process.env.PARENT_CONSENT_START_RATE_LIMIT_WINDOW ?? "1 minute",
+    /** POST /v1/parent/consent/start (per parent token hash). */
+    parentConsentStartParentMax: Number(process.env.PARENT_CONSENT_START_PARENT_RATE_LIMIT_MAX ?? "5"),
+    parentConsentStartParentWindow:
+      process.env.PARENT_CONSENT_START_PARENT_RATE_LIMIT_WINDOW ?? "1 minute",
   },
   admin: {
     cookieName: "wallstar_admin_session",

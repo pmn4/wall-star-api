@@ -7,6 +7,7 @@ import {
   resolveLeaderboardDisplayName,
   type LeaderboardAliasRowInput,
 } from "../games/leaderboardAlias.js";
+import { loadUnder13FlagsForPlayers, resolvePublicLeaderboardAlias } from "../../internal/privacy/under13PublicProjection.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { resolveCommunityRef } from "../communities/resolveCommunity.js";
 import { publicFeedEventFromSql } from "./feedVisibility.js";
@@ -163,30 +164,37 @@ export async function listPublicFeed(
 
   const gameIds = [...new Set(rows.rows.map((r) => r.game_id))];
   const storedGeneratedByGame = await fetchAllStoredGeneratedNamesForGames(pool, gameIds);
+  const allPlayerIds = [...new Set(rows.rows.map((r) => r.player_profile_id))];
+  const under13Players = await loadUnder13FlagsForPlayers(pool, allPlayerIds);
 
   const items: PublicFeedItem[] = [];
   for (const row of rows.rows) {
     const playerIds = [row.player_profile_id];
     const aliasByPlayer = await loadAliasRowsForPlayers(pool, row.game_id, playerIds);
-    const fallbackIds = playerIds.filter((playerId) => {
-      const stored = aliasByPlayer.get(playerId);
-      return !isServedAsStoredGeneratedAlias({
-        playerProfileId: playerId,
-        storedName: stored?.stored,
-        source: stored?.source,
-      });
-    });
-    const fallbackMap = buildFallbackDisplayNameMapForGame(
-      row.game_id,
-      fallbackIds,
-      storedGeneratedByGame.get(row.game_id) ?? new Set(),
-    );
-    const leaderboard_display_name = resolveDisplayNameForPlayer(
-      row.game_id,
-      row.player_profile_id,
-      aliasByPlayer,
-      fallbackMap,
-    );
+    const stored = aliasByPlayer.get(row.player_profile_id);
+    const input: LeaderboardAliasRowInput = {
+      playerProfileId: row.player_profile_id,
+      storedName: stored?.stored,
+      source: stored?.source,
+    };
+    const leaderboard_display_name = under13Players.has(row.player_profile_id)
+      ? await resolvePublicLeaderboardAlias(pool, row.player_profile_id, row.game_id, input, true)
+      : (() => {
+          const fallbackIds = playerIds.filter((playerId) => {
+            const alias = aliasByPlayer.get(playerId);
+            return !isServedAsStoredGeneratedAlias({
+              playerProfileId: playerId,
+              storedName: alias?.stored,
+              source: alias?.source,
+            });
+          });
+          const fallbackMap = buildFallbackDisplayNameMapForGame(
+            row.game_id,
+            fallbackIds,
+            storedGeneratedByGame.get(row.game_id) ?? new Set(),
+          );
+          return resolveDisplayNameForPlayer(row.game_id, row.player_profile_id, aliasByPlayer, fallbackMap);
+        })();
 
     items.push({
       id: row.id,

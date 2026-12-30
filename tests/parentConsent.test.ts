@@ -3,45 +3,47 @@ import { describe, expect, it } from "vitest";
 import {
   ConsentMethod,
   consentMethodForSuccessfulVerification,
+  consentMethodSatisfiesUnder13Gate,
   isCoppaVerifiedConsent,
-  type CoppaVerifiedMethod,
+  type Under13GateVerifiedMethod,
 } from "../internal/privacy/parentConsent.js";
 
-const VERIFIED_METHODS: CoppaVerifiedMethod[] = [
-  ConsentMethod.paymentCardVerified,
-  ConsentMethod.governmentIdVerified,
-  ConsentMethod.knowledgeBasedVerified,
-];
+const VERIFIED_METHODS: Under13GateVerifiedMethod[] = [ConsentMethod.emailPlus, ConsentMethod.textPlus];
 
 describe("parentConsent", () => {
-  it("consentMethodForSuccessfulVerification round-trips every COPPA-verified method", () => {
+  it("consentMethodForSuccessfulVerification round-trips every under-13 gate method", () => {
     const verifiedAt = new Date("2026-01-15T12:00:00.000Z");
     for (const method of VERIFIED_METHODS) {
+      expect(consentMethodSatisfiesUnder13Gate(method)).toBe(true);
       expect(isCoppaVerifiedConsent(method)).toBe(true);
       const out = consentMethodForSuccessfulVerification({
         method,
-        verifier: "privo",
+        verifier: "wall-star-consent",
         verifiedAt,
-        vendorRef: "vpc_fixture_123",
+        vendorRef: "consent_fixture_123",
       });
       expect(out).toBe(method);
     }
   });
 
-  it("consentMethodForSuccessfulVerification throws for unverified consent methods", () => {
+  it("consentMethodForSuccessfulVerification throws for methods outside the gate", () => {
     const proof = {
       verifier: "test",
       verifiedAt: new Date(),
       vendorRef: "ref",
     };
-    for (const method of [ConsentMethod.unverified, ConsentMethod.legacyStubUnverified] as const) {
-      expect(isCoppaVerifiedConsent(method)).toBe(false);
+    for (const method of [
+      ConsentMethod.unverified,
+      ConsentMethod.legacyStubUnverified,
+      ConsentMethod.paymentCardVerified,
+    ] as const) {
+      expect(consentMethodSatisfiesUnder13Gate(method)).toBe(false);
       expect(() =>
         consentMethodForSuccessfulVerification({
           ...proof,
-          method: method as unknown as CoppaVerifiedMethod,
+          method: method as unknown as Under13GateVerifiedMethod,
         }),
-      ).toThrow(/not verified/);
+      ).toThrow(/does not satisfy under-13 gate/);
     }
   });
 });
