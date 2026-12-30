@@ -9,6 +9,14 @@ export type PrivateGroupNameValidation =
 /** Unicode categories that must never appear in stored names (reject, do not strip). */
 const FORBIDDEN_CHAR_RE = /\p{Cf}|\p{Cc}|\p{Co}/u;
 
+/** Line and paragraph separators must be rejected, not folded into spaces. */
+const LINE_OR_PARAGRAPH_SEPARATOR_RE = /\p{Zl}|\p{Zp}/u;
+
+/** Blank-looking fillers (Hangul / braille padding) that NFKC may normalize. */
+const BLANK_FILLER_CODEPOINTS = new Set<number>([
+  0x115f, 0x1160, 0x3164, 0xffa0, 0x2800,
+]);
+
 const LATIN_RE = /\p{Script=Latin}/u;
 const CYRILLIC_RE = /\p{Script=Cyrillic}/u;
 const GREEK_RE = /\p{Script=Greek}/u;
@@ -30,19 +38,34 @@ const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
 const URL_SCHEME_RE = /\bhttps?:\/\//i;
 const WWW_RE = /\bwww\./i;
 const AT_HANDLE_RE = /@[a-z0-9_]{2,}/i;
-/** Domain-like token with TLD or glued provider names (e.g. gmailcom). */
-const DOMAINISH_RE =
-  /\b[a-z0-9][a-z0-9-]*\.[a-z]{2,}\b|\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i;
 const GLUED_PROVIDER_DOMAIN_RE =
   /(?:^|[a-z0-9])(?:gmailcom|yahoocom|hotmailcom|outlookcom|icloudcom|protonmailcom)(?:$|[a-z0-9])/i;
-const PHONE_DIGIT_RUN_RE = /\d{7,}/;
-
 function collapseInternalWhitespace(value: string): string {
-  return value.replace(/\s+/g, " ");
+  return value.replace(/[^\S\r\n]+/g, " ");
 }
 
 function containsForbiddenCharacters(value: string): boolean {
   return FORBIDDEN_CHAR_RE.test(value);
+}
+
+function containsLineOrParagraphSeparator(value: string): boolean {
+  return LINE_OR_PARAGRAPH_SEPARATOR_RE.test(value);
+}
+
+function containsBlankFillers(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.codePointAt(i);
+    if (code === undefined) {
+      continue;
+    }
+    if (BLANK_FILLER_CODEPOINTS.has(code)) {
+      return true;
+    }
+    if (code > 0xffff) {
+      i += 1;
+    }
+  }
+  return false;
 }
 
 function mixesLatinWithCyrillicOrGreek(value: string): boolean {
@@ -51,6 +74,21 @@ function mixesLatinWithCyrillicOrGreek(value: string): boolean {
     return false;
   }
   return CYRILLIC_RE.test(value) || GREEK_RE.test(value);
+}
+
+/** Label.tld with 2+ letter TLD and no space immediately after the dot (not "J. Rivera"). */
+function containsDomainLikePattern(normalized: string): boolean {
+  return /\b[a-z0-9][a-z0-9-]*\.(?![\s.])([a-z]{2,})\b/i.test(normalized);
+}
+
+function containsDomainInSquashed(squashed: string): boolean {
+  if (GLUED_PROVIDER_DOMAIN_RE.test(squashed)) {
+    return true;
+  }
+  if (/^([a-z]\.)+[a-z]{2,}$/i.test(squashed)) {
+    return false;
+  }
+  return /\b[a-z0-9]{2,}\.[a-z]{2,}\b/i.test(squashed);
 }
 
 /**
@@ -72,9 +110,6 @@ function squashForContactCheck(value: string): string {
 
 function containsPhoneLikeDigits(normalized: string, squashed: string): boolean {
   for (const candidate of [normalized, squashed]) {
-    if (PHONE_DIGIT_RUN_RE.test(candidate.replace(/\D/g, ""))) {
-      return true;
-    }
     const digitChars = candidate.replace(/\D/g, "");
     if (digitChars.length >= 7) {
       return true;
@@ -91,12 +126,18 @@ function contactViolationMessage(normalized: string, squashed: string): string |
     if (URL_SCHEME_RE.test(candidate) || WWW_RE.test(candidate)) {
       return "private_group_name must not contain URLs";
     }
-    if (DOMAINISH_RE.test(candidate) || GLUED_PROVIDER_DOMAIN_RE.test(candidate)) {
-      return "private_group_name must not contain URLs or domain names";
-    }
     if (AT_HANDLE_RE.test(candidate)) {
       return "private_group_name must not contain social handles";
     }
+  }
+  if (containsDomainLikePattern(normalized) || containsDomainInSquashed(squashed)) {
+    return "private_group_name must not contain URLs or domain names";
+  }
+  if (
+    /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(normalized) ||
+    /\b(?:gmail|yahoo|hotmail|outlook|icloud|protonmail)(?:dot)?(?:com|net|org)\b/i.test(squashed)
+  ) {
+    return "private_group_name must not contain URLs or domain names";
   }
   if (containsPhoneLikeDigits(normalized, squashed)) {
     return "private_group_name must not contain phone numbers";
@@ -112,6 +153,20 @@ export function validatePrivateGroupName(raw: unknown): PrivateGroupNameValidati
   const nfkc = raw.normalize("NFKC");
 
   if (containsForbiddenCharacters(nfkc)) {
+    return {
+      ok: false,
+      message: "private_group_name must not contain invisible or control characters",
+    };
+  }
+
+  if (containsLineOrParagraphSeparator(nfkc)) {
+    return {
+      ok: false,
+      message: "private_group_name must not contain invisible or control characters",
+    };
+  }
+
+  if (containsBlankFillers(nfkc)) {
     return {
       ok: false,
       message: "private_group_name must not contain invisible or control characters",

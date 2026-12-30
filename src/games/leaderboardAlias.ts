@@ -6,11 +6,40 @@ import { GENERATED_LEADERBOARD_ALIAS_PATTERN, LEADERBOARD_ALIAS_WORDS } from "./
 
 type Db = Pool | PoolClient;
 
+/** Checked-out clients are used inside explicit BEGIN…COMMIT (invite create); pool autocommits per statement. */
+function dbUsesSavepointsForAliasRetries(db: Db): boolean {
+  return typeof (db as PoolClient).release === "function";
+}
+
 /** Integration tests: simulate alias failure for these player ids only (parallel-safe). */
 export const simulateAliasFailureForPlayerIds = new Set<string>();
 
 /** Integration tests: force probe-0 alias for every player in this game (collision scenarios). */
 let testForceProbeZeroNameByGameId = new Map<string, string>();
+
+/** Integration tests: force ensureLeaderboardAlias to try these generated names in order (per player). */
+let testGeneratedAliasQueueByPlayer = new Map<string, string[]>();
+
+export function armTestGeneratedAliasQueueForTests(
+  playerProfileId: string,
+  candidates: readonly string[],
+): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  testGeneratedAliasQueueByPlayer.set(playerProfileId.toLowerCase(), [...candidates]);
+}
+
+export function clearTestGeneratedAliasQueueForTests(playerProfileId?: string): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  if (playerProfileId) {
+    testGeneratedAliasQueueByPlayer.delete(playerProfileId.toLowerCase());
+    return;
+  }
+  testGeneratedAliasQueueByPlayer = new Map();
+}
 
 export function armTestProbeZeroCollisionForGame(gameId: string, name: string): void {
   if (process.env.NODE_ENV !== "test") {
@@ -32,7 +61,13 @@ export function clearTestProbeZeroCollisionForGame(gameId?: string): void {
 
 export type LeaderboardAliasSource = "generated" | "legacy";
 
-function pickRandomGeneratedAlias(): string {
+function pickRandomGeneratedAlias(playerProfileId: string): string {
+  if (process.env.NODE_ENV === "test") {
+    const queued = testGeneratedAliasQueueByPlayer.get(playerProfileId.toLowerCase());
+    if (queued?.length) {
+      return queued.shift()!;
+    }
+  }
   const word = LEADERBOARD_ALIAS_WORDS[randomInt(LEADERBOARD_ALIAS_WORDS.length)] ?? "Star";
   const suffix = randomInt(10, 10_000);
   return `${word}${suffix}`;
@@ -181,6 +216,7 @@ export async function resolveFallbackDisplayNameMapForGame(
 export function resolveUniqueLeaderboardDisplayNames(
   rows: LeaderboardAliasRowInput[],
   fallbackDisplayNameByPlayerId: ReadonlyMap<string, string>,
+  gameId: string,
 ): string[] {
   const usedInResponse = new Set<string>();
 
@@ -195,7 +231,17 @@ export function resolveUniqueLeaderboardDisplayNames(
       return row.storedName!.trim();
     }
 
-    const name = fallbackDisplayNameByPlayerId.get(row.playerProfileId);
+    let name = fallbackDisplayNameByPlayerId.get(row.playerProfileId);
+    if (!name || usedInResponse.has(name)) {
+      name = undefined;
+      for (let attempt = 0; attempt < 256; attempt++) {
+        const candidate = deriveEphemeralLeaderboardAlias(row.playerProfileId, gameId, attempt);
+        if (!usedInResponse.has(candidate)) {
+          name = candidate;
+          break;
+        }
+      }
+    }
     if (!name || usedInResponse.has(name)) {
       throw new Error("Failed to derive unique ephemeral leaderboard alias for response");
     }
@@ -261,10 +307,16 @@ export async function ensureLeaderboardAlias(
     return deriveEphemeralLeaderboardAlias(playerProfileId, gameId);
   }
 
+  const useSavepoints = dbUsesSavepointsForAliasRetries(db);
+
   for (let attempt = 0; attempt < 24; attempt++) {
-    const candidate = pickRandomGeneratedAlias();
+    const candidate = pickRandomGeneratedAlias(playerProfileId);
     if (!isAllowlistedGeneratedAlias(candidate)) {
       continue;
+    }
+    const savepoint = `alias_sp_${attempt}`;
+    if (useSavepoints) {
+      await db.query(`SAVEPOINT ${savepoint}`);
     }
     try {
       const inserted = await db.query<{ display_name: string }>(
@@ -275,6 +327,9 @@ export async function ensureLeaderboardAlias(
         [playerProfileId, gameId, candidate],
       );
       if (inserted.rows[0]?.display_name) {
+        if (useSavepoints) {
+          await db.query(`RELEASE SAVEPOINT ${savepoint}`);
+        }
         return inserted.rows[0].display_name;
       }
       const afterRace = await db.query<{ display_name: string; source: string }>(
@@ -284,15 +339,30 @@ export async function ensureLeaderboardAlias(
       );
       const raced = afterRace.rows[0];
       if (raced?.source === "generated" && isAllowlistedGeneratedAlias(raced.display_name)) {
+        if (useSavepoints) {
+          await db.query(`RELEASE SAVEPOINT ${savepoint}`);
+        }
         return raced.display_name.trim();
       }
       if (raced) {
+        if (useSavepoints) {
+          await db.query(`RELEASE SAVEPOINT ${savepoint}`);
+        }
         return deriveEphemeralLeaderboardAlias(playerProfileId, gameId);
+      }
+      if (useSavepoints) {
+        await db.query(`RELEASE SAVEPOINT ${savepoint}`);
       }
     } catch (err: unknown) {
       const code = (err as { code?: string }).code;
       if (code === "23505") {
+        if (useSavepoints) {
+          await db.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        }
         continue;
+      }
+      if (useSavepoints) {
+        await db.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
       }
       throw err;
     }

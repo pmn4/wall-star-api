@@ -7,6 +7,10 @@ import { resetInviteCreateDeviceRateLimitBucketsForTest } from "../src/middlewar
 import * as generateInviteCode from "../src/invites/generateInviteCode.js";
 import { insertInvite } from "../src/invites/createInvite.js";
 import { getPool } from "../src/db.js";
+import {
+  armTestGeneratedAliasQueueForTests,
+  clearTestGeneratedAliasQueueForTests,
+} from "../src/games/leaderboardAlias.js";
 import { GENERATED_LEADERBOARD_ALIAS_PATTERN } from "../src/games/leaderboardAliasWords.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
@@ -112,6 +116,36 @@ describe("invite list/create + privacy (integration)", () => {
       const res = await app.inject({ method: "POST", url: "/v1/invites", headers: auth, payload });
       expect(res.statusCode, JSON.stringify(payload)).toBe(400);
       expect((res.json() as { code: string }).code).toBe("validation_error");
+    }
+  });
+
+  it("creates invite when first generated alias hits display-name unique collision inside transaction", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const blocker = await teenClaim(`Blocker ${randomUUID().slice(0, 6)}`);
+    const inviter = await teenClaim(`Inviter ${randomUUID().slice(0, 6)}`);
+    const suffix = 5000 + Math.floor(Math.random() * 4000);
+    const collision = `Bolt${suffix}`;
+    const unique = `Bolt${suffix + 1}`;
+    await pool.query(
+      `INSERT INTO player_game_leaderboard_names (player_profile_id, game_id, display_name, source)
+       VALUES ($1::uuid, $2::uuid, $3, 'generated')`,
+      [blocker.player_profile_id, GAME_BEAT_THE_CLOCK_ID, collision],
+    );
+    try {
+      armTestGeneratedAliasQueueForTests(inviter.player_profile_id, [collision, unique]);
+      const create = await app.inject({
+        method: "POST",
+        url: "/v1/invites",
+        headers: { authorization: `Bearer ${inviter.device_token}` },
+        payload: { game_id: "game-team-wed" },
+      });
+      expect(create.statusCode).toBe(201);
+      expect((create.json() as { invite: { inviter_name: string } }).invite.inviter_name).toBe(unique);
+    } finally {
+      clearTestGeneratedAliasQueueForTests(inviter.player_profile_id);
     }
   });
 

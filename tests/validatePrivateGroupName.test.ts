@@ -56,6 +56,26 @@ describe("validatePrivateGroupName", () => {
     expect(validatePrivateGroupName("reachme gmailcom").ok).toBe(false);
   });
 
+  it("accepts initials followed by a spaced surname", () => {
+    expect(validatePrivateGroupName("J. Rivera").ok).toBe(true);
+    expect(validatePrivateGroupName("J.R. Smith").ok).toBe(true);
+  });
+
+  it("rejects Unicode line separator U+2028", () => {
+    expect(validatePrivateGroupName(`Ja\u2028mie`).ok).toBe(false);
+  });
+
+  it("rejects Unicode paragraph separator U+2029", () => {
+    expect(validatePrivateGroupName(`Ja\u2029mie`).ok).toBe(false);
+  });
+
+  it("rejects Hangul filler and similar blank-looking characters", () => {
+    expect(validatePrivateGroupName("\u3164").ok).toBe(false);
+    expect(validatePrivateGroupName("\u115F").ok).toBe(false);
+    expect(validatePrivateGroupName("\uFFA0").ok).toBe(false);
+    expect(validatePrivateGroupName("\u2800").ok).toBe(false);
+  });
+
   it.each([
     "Jamie",
     "J.R.",

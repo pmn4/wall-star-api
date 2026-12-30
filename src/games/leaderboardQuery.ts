@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 import { playerPassesPublishGateSql } from "../../internal/privacy/canPublishForPlayer.js";
 import { loadUnder13FlagsForPlayers, resolvePublicLeaderboardAlias } from "../../internal/privacy/under13PublicProjection.js";
@@ -8,6 +8,34 @@ import {
   resolveUniqueLeaderboardDisplayNames,
   type LeaderboardAliasRowInput,
 } from "./leaderboardAlias.js";
+
+type Db = Pool | PoolClient;
+
+/** Integration tests: run between paging leaderboard rows and building fallback maps. */
+export type LeaderboardRankTestBarrierContext = {
+  gameId: string;
+  pagePlayerIds: string[];
+  pool: Pool;
+};
+
+let leaderboardRankTestBarrier: ((ctx: LeaderboardRankTestBarrierContext) => Promise<void>) | null =
+  null;
+
+export function armLeaderboardRankTestBarrierForTests(
+  fn: (ctx: LeaderboardRankTestBarrierContext) => Promise<void>,
+): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  leaderboardRankTestBarrier = fn;
+}
+
+export function clearLeaderboardRankTestBarrierForTests(): void {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  leaderboardRankTestBarrier = null;
+}
 
 /** Shared published-set ranking with household/player opt-in filters. */
 export function eligiblePlayerBestSql(): string {
@@ -56,8 +84,8 @@ export type RankedLeaderboardRow = {
   leaderboard_display_name: string;
 };
 
-export async function listFallbackPlayerIdsForGame(pool: Pool, gameId: string): Promise<string[]> {
-  const res = await pool.query<{
+export async function listFallbackPlayerIdsForGame(db: Db, gameId: string): Promise<string[]> {
+  const res = await db.query<{
     player_profile_id: string;
     stored_display_name: string | null;
     stored_source: string | null;
@@ -89,21 +117,21 @@ export async function countLeaderboardParticipants(pool: Pool, gameId: string): 
   return Number(result.rows[0]?.total ?? "0");
 }
 
-export async function rankPublishedLeaderboard(
-  pool: Pool,
-  gameId: string,
-  options: { limit: number; offset: number },
-): Promise<{ entries: RankedLeaderboardRow[]; total: number }> {
-  const { limit, offset } = options;
-  const total = await countLeaderboardParticipants(pool, gameId);
+type RankedPageRow = {
+  player_profile_id: string;
+  best_total_reps: number;
+  stored_display_name: string | null;
+  stored_source: string | null;
+  rank: number;
+};
 
-  const rows = await pool.query<{
-    player_profile_id: string;
-    best_total_reps: number;
-    stored_display_name: string | null;
-    stored_source: string | null;
-    rank: number;
-  }>(
+async function queryRankedLeaderboardPage(
+  db: Db,
+  gameId: string,
+  limit: number,
+  offset: number,
+): Promise<RankedPageRow[]> {
+  const rows = await db.query<RankedPageRow & { rank: number }>(
     `WITH player_best AS (${eligiblePlayerBestSql()}),
      ranked AS (
        SELECT
@@ -130,11 +158,24 @@ export async function rankPublishedLeaderboard(
      LIMIT $2 OFFSET $3`,
     [gameId, limit, offset],
   );
+  return rows.rows;
+}
 
-  const playerIds = rows.rows.map((row) => row.player_profile_id);
-  const under13Players = await loadUnder13FlagsForPlayers(pool, playerIds);
+async function buildEntriesFromPageRows(
+  db: Db,
+  gameId: string,
+  pageRows: RankedPageRow[],
+  outerPool: Pool,
+): Promise<RankedLeaderboardRow[]> {
+  const playerIds = pageRows.map((row) => row.player_profile_id);
 
-  const rowInputs: LeaderboardAliasRowInput[] = rows.rows.map((row) => ({
+  if (process.env.NODE_ENV === "test" && leaderboardRankTestBarrier) {
+    await leaderboardRankTestBarrier({ gameId, pagePlayerIds: playerIds, pool: outerPool });
+  }
+
+  const under13Players = await loadUnder13FlagsForPlayers(db, playerIds);
+
+  const rowInputs: LeaderboardAliasRowInput[] = pageRows.map((row) => ({
     playerProfileId: row.player_profile_id,
     storedName: row.stored_display_name,
     source: row.stored_source,
@@ -143,17 +184,25 @@ export async function rankPublishedLeaderboard(
   const teenInputs = rowInputs.filter((row) => !under13Players.has(row.playerProfileId));
   const pageNeedsFallback = teenInputs.some((row) => !isServedAsStoredGeneratedAlias(row));
   const fallbackDisplayNameByPlayerId = pageNeedsFallback
-    ? await resolveFallbackDisplayNameMapForGame(pool, gameId, await listFallbackPlayerIdsForGame(pool, gameId))
+    ? await resolveFallbackDisplayNameMapForGame(
+        db,
+        gameId,
+        await listFallbackPlayerIdsForGame(db, gameId),
+      )
     : new Map<string, string>();
 
-  const teenDisplayNames = resolveUniqueLeaderboardDisplayNames(teenInputs, fallbackDisplayNameByPlayerId);
+  const teenDisplayNames = resolveUniqueLeaderboardDisplayNames(
+    teenInputs,
+    fallbackDisplayNameByPlayerId,
+    gameId,
+  );
   const teenNameByPlayer = new Map<string, string>();
   teenInputs.forEach((row, index) => {
     teenNameByPlayer.set(row.playerProfileId, teenDisplayNames[index]!);
   });
 
   const entries: RankedLeaderboardRow[] = [];
-  for (const row of rows.rows) {
+  for (const row of pageRows) {
     const input: LeaderboardAliasRowInput = {
       playerProfileId: row.player_profile_id,
       storedName: row.stored_display_name,
@@ -161,7 +210,7 @@ export async function rankPublishedLeaderboard(
     };
     const isUnder13 = under13Players.has(row.player_profile_id);
     const leaderboard_display_name = isUnder13
-      ? await resolvePublicLeaderboardAlias(pool, row.player_profile_id, gameId, input, true)
+      ? await resolvePublicLeaderboardAlias(db, row.player_profile_id, gameId, input, true)
       : teenNameByPlayer.get(row.player_profile_id)!;
     entries.push({
       player_profile_id: row.player_profile_id,
@@ -171,5 +220,30 @@ export async function rankPublishedLeaderboard(
     });
   }
 
-  return { entries, total };
+  return entries;
+}
+
+export async function rankPublishedLeaderboard(
+  pool: Pool,
+  gameId: string,
+  options: { limit: number; offset: number },
+): Promise<{ entries: RankedLeaderboardRow[]; total: number }> {
+  const { limit, offset } = options;
+  const total = await countLeaderboardParticipants(pool, gameId);
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    try {
+      const pageRows = await queryRankedLeaderboardPage(client, gameId, limit, offset);
+      const entries = await buildEntriesFromPageRows(client, gameId, pageRows, pool);
+      await client.query("COMMIT");
+      return { entries, total };
+    } catch (inner) {
+      await client.query("ROLLBACK");
+      throw inner;
+    }
+  } finally {
+    client.release();
+  }
 }
