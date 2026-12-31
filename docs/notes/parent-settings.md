@@ -18,8 +18,10 @@ Household-level toggle stored on `parent_settings.leaderboard_opt_in` (default *
 
 **Transaction (single):**
 
-1. `UPDATE parent_settings SET leaderboard_opt_in = $value WHERE household_id = …`
-2. For **every** `player_profiles` row in that household, upsert `player_game_privacy.show_on_leaderboard = $value`:
+1. `SELECT … FROM parent_settings WHERE household_id = … FOR UPDATE` (serializes with consent revoke clearing the same row).
+2. When opting in (`true`): under-13 check + `householdPassesUnder13PublishGate` on the **transaction client** (re-reads committed consent; no pre-`BEGIN` pool check).
+3. `UPDATE parent_settings SET leaderboard_opt_in = $value WHERE household_id = …`
+4. For **every** `player_profiles` row in that household, upsert `player_game_privacy.show_on_leaderboard = $value`:
    - `INSERT … ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = EXCLUDED.show_on_leaderboard`
    - **Does not** read or write `show_display_name_publicly`.
 
