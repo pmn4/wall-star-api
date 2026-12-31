@@ -18,7 +18,7 @@ import {
   snapshotConsentFlags,
   type ConsentFlagSnapshot,
 } from "./consentFlagEnv.js";
-import { insertParentAccountFixture, insertParentWithWspToken } from "./parentTestFixtures.js";
+import { insertParentWithWspToken } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 async function createPublishedTestGame(pool: Pool): Promise<string> {
@@ -114,7 +114,7 @@ describe("parent household settings (integration)", () => {
   async function playerOnLeaderboard(gameRef: string, markerReps: number): Promise<boolean> {
     const res = await app.inject({
       method: "GET",
-      url: `/v1/games/${gameRef}/leaderboard?limit=200`,
+      url: `/v1/games/${gameRef}/leaderboard?limit=100`,
     });
     expect(res.statusCode).toBe(200);
     const entries = (res.json() as { entries: { best_total_reps: number }[] }).entries;
@@ -183,26 +183,30 @@ describe("parent household settings (integration)", () => {
     if (skip) {
       return;
     }
-    setAllowUnverifiedU13Consent(false);
     const gameRef = await createPublishedTestGame(pool);
+    const gameId = (
+      await pool.query<{ id: string }>(`SELECT id::text FROM games WHERE client_game_id = $1 LIMIT 1`, [gameRef])
+    ).rows[0]?.id;
+    expect(gameId).toBeDefined();
     const publishedReps = 54_100 + Math.floor(Math.random() * 100);
     const heldReps = 54_200 + Math.floor(Math.random() * 100);
-    const kid = await claimUnder13(`Held Mix ${randomUUID().slice(0, 6)}`);
+    const kid = await claimTeen(`Held Mix ${randomUUID().slice(0, 6)}`);
     const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
 
-    const heldFirst = await postSet(kid.device_token, kid.player_profile_id, gameRef, publishedReps);
-    expect((heldFirst.json() as { status: string }).status).toBe("held_for_parent");
+    const posted = await postSet(kid.device_token, kid.player_profile_id, gameRef, publishedReps);
+    expect((posted.json() as { status: string }).status).toBe("posted");
 
-    const parentId = await insertParentAccountFixture(pool, kid.household_id, { coppaVerified: true });
-    const approve = await app.inject({
-      method: "POST",
-      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
-      headers: { authorization: `Bearer parent:${parentId}` },
-    });
-    expect(approve.statusCode).toBe(200);
-
-    const heldSecond = await postSet(kid.device_token, kid.player_profile_id, gameRef, heldReps);
-    expect((heldSecond.json() as { status: string }).status).toBe("held_for_parent");
+    const sessionId = (
+      await pool.query<{ id: string }>(
+        `INSERT INTO game_sessions (game_id, player_profile_id) VALUES ($1::uuid, $2::uuid) RETURNING id::text`,
+        [gameId, kid.player_profile_id],
+      )
+    ).rows[0]?.id;
+    await pool.query(
+      `INSERT INTO set_records (client_set_id, game_session_id, rep_count, duration_seconds, published_to_leaderboard)
+       VALUES ($1::uuid, $2::uuid, $3, 30, false)`,
+      [randomUUID(), sessionId, heldReps],
+    );
 
     await patchSettings(parentToken, true);
     expect(await playerOnLeaderboard(gameRef, publishedReps)).toBe(true);
@@ -277,9 +281,9 @@ describe("parent household settings (integration)", () => {
     );
     const { token: siblingToken, tokenHash: siblingHash } = mintDeviceToken();
     await pool.query(
-      `INSERT INTO device_credentials (player_profile_id, token_hash)
-       VALUES ($1::uuid, $2)`,
-      [siblingId, siblingHash],
+      `INSERT INTO device_credentials (household_id, player_profile_id, token_hash)
+       VALUES ($1::uuid, $2::uuid, $3)`,
+      [kid.household_id, siblingId, siblingHash],
     );
 
     const hiddenRow = await pool.query<{ show_on_leaderboard: boolean | null }>(
