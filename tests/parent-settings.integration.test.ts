@@ -132,6 +132,58 @@ describe("parent household settings (integration)", () => {
     expect(res.json()).toEqual({ leaderboard_opt_in: false });
   });
 
+  it("GET returns 200 false when parent_settings row is missing and does not insert a row", async () => {
+    if (skip) {
+      return;
+    }
+    const kid = await claimTeen("Missing Row Kid");
+    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+    await pool.query(`DELETE FROM parent_settings WHERE household_id = $1::uuid`, [kid.household_id]);
+
+    const before = await pool.query(`SELECT 1 FROM parent_settings WHERE household_id = $1::uuid`, [
+      kid.household_id,
+    ]);
+    expect(before.rowCount).toBe(0);
+
+    const res = await getSettings(parentToken);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ leaderboard_opt_in: false });
+
+    const after = await pool.query(`SELECT 1 FROM parent_settings WHERE household_id = $1::uuid`, [kid.household_id]);
+    expect(after.rowCount).toBe(0);
+  });
+
+  it("PATCH true creates parent_settings when missing and opts in only players present in the transaction", async () => {
+    if (skip) {
+      return;
+    }
+    const gameRef = await createPublishedTestGame(pool);
+    const markerReps = 56_000 + Math.floor(Math.random() * 1000);
+    const kid = await claimTeen(`Patch Upsert ${randomUUID().slice(0, 6)}`);
+    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+    await pool.query(`DELETE FROM parent_settings WHERE household_id = $1::uuid`, [kid.household_id]);
+
+    const setRes = await postSet(kid.device_token, kid.player_profile_id, gameRef, markerReps);
+    expect((setRes.json() as { status: string }).status).toBe("posted");
+
+    const patch = await patchSettings(parentToken, true);
+    expect(patch.statusCode).toBe(200);
+    expect(patch.json()).toEqual({ leaderboard_opt_in: true });
+
+    const settings = await pool.query<{ leaderboard_opt_in: boolean }>(
+      `SELECT leaderboard_opt_in FROM parent_settings WHERE household_id = $1::uuid`,
+      [kid.household_id],
+    );
+    expect(settings.rows[0]?.leaderboard_opt_in).toBe(true);
+
+    const privacy = await pool.query<{ show_on_leaderboard: boolean }>(
+      `SELECT show_on_leaderboard FROM player_game_privacy WHERE player_profile_id = $1::uuid`,
+      [kid.player_profile_id],
+    );
+    expect(privacy.rows[0]?.show_on_leaderboard).toBe(true);
+    expect(await playerOnLeaderboard(gameRef, markerReps)).toBe(true);
+  });
+
   it("PATCH true then GET reflects opt-in and the player appears on the games leaderboard", async () => {
     if (skip) {
       return;

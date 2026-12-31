@@ -10,7 +10,7 @@ Household-level toggle stored on `parent_settings.leaderboard_opt_in` (default *
 
 ### `GET /v1/parent/settings`
 
-**200:** `{ "leaderboard_opt_in": boolean }` for the authenticated parent’s household only. No other `parent_settings` columns are exposed.
+**200:** `{ "leaderboard_opt_in": boolean }` for the authenticated parent’s household only. Missing `parent_settings` row is treated as **`leaderboard_opt_in: false`** (restrictive default); GET does not insert a row. No other `parent_settings` columns are exposed. **Never 404** for a valid parent household.
 
 ### `PATCH /v1/parent/settings`
 
@@ -18,10 +18,11 @@ Household-level toggle stored on `parent_settings.leaderboard_opt_in` (default *
 
 **Transaction (single):**
 
-1. `SELECT … FROM parent_settings WHERE household_id = … FOR UPDATE` (serializes with consent revoke clearing the same row).
-2. When opting in (`true`): under-13 check + `householdPassesUnder13PublishGate` on the **transaction client** (re-reads committed consent; no pre-`BEGIN` pool check).
-3. `UPDATE parent_settings SET leaderboard_opt_in = $value WHERE household_id = …`
-4. For **every** `player_profiles` row in that household, upsert `player_game_privacy.show_on_leaderboard = $value`:
+1. `INSERT INTO parent_settings … ON CONFLICT DO NOTHING` then `SELECT … FROM parent_settings WHERE household_id = … FOR UPDATE` (creates a row when missing; serializes with consent revoke clearing the same row).
+2. `SELECT id FROM player_profiles WHERE household_id = … FOR SHARE` — snapshot of players included in this PATCH (players inserted concurrently after this point are excluded until a later PATCH).
+3. When opting in (`true`): under-13 check on **that locked snapshot** + `householdPassesUnder13PublishGate` on the **transaction client** (re-reads committed consent; no pre-`BEGIN` pool check).
+4. `UPDATE parent_settings SET leaderboard_opt_in = $value WHERE household_id = …`
+5. Upsert `player_game_privacy.show_on_leaderboard = $value` for **only** the locked player ids:
    - `INSERT … ON CONFLICT (player_profile_id) DO UPDATE SET show_on_leaderboard = EXCLUDED.show_on_leaderboard`
    - **Does not** read or write `show_display_name_publicly`.
 

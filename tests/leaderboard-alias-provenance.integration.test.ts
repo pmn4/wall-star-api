@@ -126,10 +126,12 @@ describe("leaderboard alias provenance (integration)", () => {
   });
 
   it("ephemeral leaderboard fallbacks are deterministic per player+game and unique in one response", () => {
-    const gameId = randomUUID();
-    const playerA = randomUUID();
-    const playerB = randomUUID();
-    const players = [playerA, playerB, ...Array.from({ length: 18 }, () => randomUUID())];
+    // Fixed ids: random probe-0 aliases can collide and break probe-0 identity expectations (collisions covered elsewhere).
+    const gameId = "11111111-1111-4111-8111-111111111111";
+    const players = Array.from({ length: 20 }, (_, i) => {
+      const hex = String(i + 1).padStart(12, "0");
+      return `00000000-0000-4000-8000-${hex}`;
+    });
     const rows = players.map((playerProfileId) => ({
       playerProfileId,
       storedName: null,
