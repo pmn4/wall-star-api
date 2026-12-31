@@ -18,6 +18,7 @@ import { ensureFeedEventForPostedSet } from "../feed/writeFeedEvent.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 import { registerParentConsentRoutes } from "../parent/consentRoutes.js";
+import { registerParentSettingsRoutes } from "../parent/parentSettingsRoutes.js";
 import { registerPrivateGroupNameRoutes } from "../parent/privateGroupNameRoutes.js";
 import { getConsentMessageSender } from "../parent/consentSender.js";
 
@@ -33,6 +34,7 @@ function sendInvalidLinkCode(reply: import("fastify").FastifyReply): void {
 
 export async function registerParentRoutes(app: FastifyInstance): Promise<void> {
   registerParentConsentRoutes(app, getConsentMessageSender);
+  await registerParentSettingsRoutes(app);
   await registerPrivateGroupNameRoutes(app);
 
   app.post(

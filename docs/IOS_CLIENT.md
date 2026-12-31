@@ -94,6 +94,35 @@ Server maps `game_id` string to Postgres `games.client_game_id` or `slug` (seed:
 - **HTTP:** `POST /v1/onboarding/claim`
 - **Body:** `display_name`, `age_band`, optional `device_install_id` (UUID), optional `invite_code`, optional `claim_secret` (≥128-bit CSPRNG, e.g. 32 random bytes as base64url; 32–256 chars)
 
+## Parent household settings
+
+Linked parents (`Authorization: Bearer wsp_…`).
+
+### `GET /v1/parent/settings`
+
+**Response 200:**
+
+```json
+{ "leaderboard_opt_in": false }
+```
+
+### `PATCH /v1/parent/settings`
+
+**Body:**
+
+```json
+{ "leaderboard_opt_in": true }
+```
+
+Updates household `leaderboard_opt_in` and sets `player_game_privacy.show_on_leaderboard` to the same value for **every** player in the household (does not change `show_display_name_publicly` or `set_records.published_to_leaderboard`). Players added later stay off leaderboards until the parent PATCHes `true` again.
+
+| HTTP | `code` |
+|------|--------|
+| 400 | `validation_error` |
+| 401 | `unauthorized` |
+| 403 | `parent_consent_required` (under-13 without VPC when opting in) |
+| 404 | `not_found` |
+
 ## Parent private group name
 
 Linked parents (`Authorization: Bearer wsp_…`); kid device tokens receive **403** on these routes.

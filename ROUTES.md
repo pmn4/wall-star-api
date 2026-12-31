@@ -25,8 +25,8 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/parent/approvals` | Stub + **parent guard** |
 | POST | `/v1/parent/approvals/:requestId/approve` | **Implemented** — publishes held sets |
 | POST | `/v1/parent/approvals/:requestId/deny` | Stub |
-| GET | `/v1/parent/settings` | Stub + **parent guard** |
-| PATCH | `/v1/parent/settings` | Stub |
+| GET | `/v1/parent/settings` | **Implemented** — parent bearer; `{ leaderboard_opt_in }` |
+| PATCH | `/v1/parent/settings` | **Implemented** — household opt-in + all players `show_on_leaderboard`; see `docs/notes/parent-settings.md` |
 | GET | `/v1/communities` | **Implemented** — public squad list; `visible_member_count` + `current_leader` use leaderboard privacy rules |
 | GET | `/v1/communities/:communityId` | **Implemented** — public detail + alias-only `members[]` |
 | POST | `/v1/communities/:communityId/join` | **Implemented** — device token; idempotent `200` |

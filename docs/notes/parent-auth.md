@@ -46,12 +46,13 @@ All start/confirm (code path) routes require `Authorization: Bearer wsp_…`.
 
 #### `POST /v1/parent/consent/revoke`
 
-- **Body:** `{ "revoke_token": "<string>" }` — no auth. Idempotent. Resets consent to `unverified` and clears `consent_verified_at`; under-13 public surfaces close again.
+- **Body:** `{ "revoke_token": "<string>" }` — no auth. Idempotent. Resets consent to `revoked`, clears VPC fields, clears private group names, and sets household `leaderboard_opt_in` plus every player’s `show_on_leaderboard` to **false** (see `docs/notes/parent-settings.md`).
 
 ### Parent routes (existing)
 
 - **Auth:** `Authorization: Bearer wsp_…` (hashed in `parent_credentials`)
 - **Dev/test only:** `Bearer parent:<uuid>` stub (rejected when `NODE_ENV=production`)
+- **Household settings:** `GET` / `PATCH /v1/parent/settings` — see `docs/notes/parent-settings.md`
 
 ## Follow-up job
 

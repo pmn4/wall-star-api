@@ -375,7 +375,8 @@ describe("parent link, session, consent gate (integration)", () => {
       url: "/v1/parent/settings",
       headers: { authorization: `Bearer ${wsp}` },
     });
-    expect(parentOk.statusCode).toBe(501);
+    expect(parentOk.statusCode).toBe(200);
+    expect((parentOk.json() as { leaderboard_opt_in: boolean }).leaderboard_opt_in).toBe(false);
 
     const revoke = await app.inject({
       method: "POST",
@@ -441,7 +442,7 @@ describe("parent link, session, consent gate (integration)", () => {
       url: "/v1/parent/settings",
       headers: { authorization: `Bearer ${second.token}` },
     });
-    expect(secondStillWorks.statusCode).toBe(501);
+    expect(secondStillWorks.statusCode).toBe(200);
   });
 
   it("revoke with all:true revokes every credential on the parent account", async () => {
