@@ -43,26 +43,6 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
     },
   );
   registerStub(app, "POST", "/v1/parent/approvals/:requestId/deny");
-  registerStub(
-    app,
-    "GET",
-    "/v1/parent/settings",
-    async (request, reply) => {
-      try {
-        await requireParentPrincipal(request, reply);
-      } catch (err) {
-        if (err instanceof ApiError) {
-          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
-          return;
-        }
-        throw err;
-      }
-      void reply.status(501).send(
-        errorBody(ApiErrorCode.notImplemented, "Stub: parent settings"),
-      );
-    },
-  );
-  registerStub(app, "PATCH", "/v1/parent/settings");
 
   // §4.6 — communities (registerCommunityRoutes), feed (registerFeedRoutes), badges
   registerStub(app, "GET", "/v1/badges");

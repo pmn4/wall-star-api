@@ -32,7 +32,7 @@ Claim creates `households`, `player_profiles`, `parent_settings`, and under-13 `
 | POST | `/v1/parent/approvals/:id/approve` | Exists (env-gated) |
 | POST | `/v1/parent/approvals/:id/deny` | Stub |
 | GET | `/v1/parent/approvals` | Stub (+ guard) |
-| GET/PATCH | `/v1/parent/settings` | Stub |
+| GET/PATCH | `/v1/parent/settings` | **Implemented** — household `leaderboard_opt_in` + per-player `show_on_leaderboard` (`docs/notes/parent-settings.md`) |
 | — | `/v1/parent/session` | **New** |
 | — | Child data export/delete | **New** (proposed; no route today) |
 

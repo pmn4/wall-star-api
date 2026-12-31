@@ -12,6 +12,8 @@ export const ApiErrorCode = {
   internal: "internal_error",
   notImplemented: "not_implemented",
   parentApprovalRequired: "parent_approval_required",
+  /** Under-13 household lacks VPC required for leaderboard opt-in. */
+  parentConsentRequired: "parent_consent_required",
   inviteExpired: "invite_expired",
   alreadyClaimed: "already_claimed",
   consentDeliveryUnavailable: "consent_delivery_unavailable",

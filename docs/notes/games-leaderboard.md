@@ -24,7 +24,7 @@ Public. A player appears only when **all** hold:
 
 1. At least one set for this game with `published_to_leaderboard = true` (held/rejected uploads excluded).
 2. `parent_settings.leaderboard_opt_in = true` for the player’s household (default **false**).
-3. `player_game_privacy.show_on_leaderboard = true` (default **false**; missing row treated as false).
+3. `player_game_privacy.show_on_leaderboard = true` (default **false**; missing row treated as false). Parents set this for all household players via `PATCH /v1/parent/settings` (`docs/notes/parent-settings.md`); claim does not create rows.
 
 ### Ranking
 
