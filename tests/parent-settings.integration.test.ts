@@ -552,6 +552,7 @@ describe("parent household settings (integration)", () => {
     );
 
     const holding = await pool.connect();
+    let holdingCommitted = false;
     try {
       await holding.query("BEGIN");
       await holding.query(
@@ -608,11 +609,15 @@ describe("parent household settings (integration)", () => {
       expect(revokeSettledBeforeCommit).toBe(false);
 
       await holding.query("COMMIT");
+      holdingCommitted = true;
 
       const revoke = await revokePromise;
       expect(revoke.statusCode).toBe(200);
       expect((revoke.json() as { revoked: boolean }).revoked).toBe(true);
     } finally {
+      if (!holdingCommitted) {
+        await holding.query("ROLLBACK").catch(() => undefined);
+      }
       holding.release();
     }
   });
