@@ -563,11 +563,49 @@ describe("parent household settings (integration)", () => {
         [kid.household_id],
       );
 
+      const holderPid = (
+        await holding.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)
+      ).rows[0]?.pid;
+      expect(holderPid).toBeDefined();
+
       const revokePromise = app.inject({
         method: "POST",
         url: "/v1/parent/consent/revoke",
         payload: { revoke_token: revokeToken },
       });
+
+      const overlapDeadline = Date.now() + 5000;
+      let revokeBlockedOnHolder = false;
+      while (Date.now() < overlapDeadline) {
+        const blocked = await pool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM pg_stat_activity blocked
+             WHERE blocked.pid <> $1::int
+               AND blocked.wait_event_type = 'Lock'
+               AND blocked.datname = current_database()
+               AND $1::int = ANY (pg_blocking_pids(blocked.pid))
+           ) AS waiting`,
+          [holderPid],
+        );
+        if (blocked.rows[0]?.waiting) {
+          revokeBlockedOnHolder = true;
+          break;
+        }
+        await new Promise((resolve) => {
+          setTimeout(resolve, 25);
+        });
+      }
+      expect(revokeBlockedOnHolder).toBe(true);
+
+      let revokeSettledBeforeCommit = false;
+      void revokePromise.then(() => {
+        revokeSettledBeforeCommit = true;
+      });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+      expect(revokeSettledBeforeCommit).toBe(false);
 
       await holding.query("COMMIT");
 
