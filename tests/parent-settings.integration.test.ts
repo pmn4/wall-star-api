@@ -383,6 +383,57 @@ describe("parent household settings (integration)", () => {
     expect(privacy.rows[0]?.show_on_leaderboard).toBe(false);
   });
 
+  it("after consent revoke, PATCH true returns 403 using in-transaction VPC check", async () => {
+    if (skip) {
+      return;
+    }
+    setAllowUnverifiedU13Consent(false);
+    const kid = await claimUnder13(`Revoke Then Patch ${randomUUID().slice(0, 6)}`);
+    const parentId = randomUUID();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name, consent_method, consent_verified_at)
+       VALUES ($1::uuid, $2::uuid, 'VPC Parent', $3, now())`,
+      [parentId, kid.household_id, ConsentMethod.emailPlus],
+    );
+    const revokeToken = `rvk-${randomUUID()}`;
+    await pool.query(
+      `INSERT INTO parent_consent_requests (
+         household_id, parent_account_id, channel, destination,
+         code_hash, link_token_hash, revoke_token_hash, expires_at, confirmed_at
+       ) VALUES ($1::uuid, $2::uuid, 'email', 'post-revoke@test.local', $3, $4, $5, now() + interval '1 day', now())`,
+      [
+        kid.household_id,
+        parentId,
+        hashConsentCode("000188"),
+        hashConsentLinkToken("link-post-revoke"),
+        hashConsentRevokeToken(revokeToken),
+      ],
+    );
+    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+
+    const revoke = await app.inject({
+      method: "POST",
+      url: "/v1/parent/consent/revoke",
+      payload: { revoke_token: revokeToken },
+    });
+    expect(revoke.statusCode).toBe(200);
+
+    const patch = await patchSettings(parentToken, true);
+    expect(patch.statusCode).toBe(403);
+    expect((patch.json() as { code: string }).code).toBe("parent_consent_required");
+
+    const settings = await pool.query<{ leaderboard_opt_in: boolean }>(
+      `SELECT leaderboard_opt_in FROM parent_settings WHERE household_id = $1::uuid`,
+      [kid.household_id],
+    );
+    expect(settings.rows[0]?.leaderboard_opt_in).toBe(false);
+    const privacyRows = await pool.query<{ show_on_leaderboard: boolean }>(
+      `SELECT show_on_leaderboard FROM player_game_privacy WHERE player_profile_id = $1::uuid`,
+      [kid.player_profile_id],
+    );
+    expect(privacyRows.rows.every((r) => r.show_on_leaderboard === false)).toBe(true);
+  });
+
   it("returns 400 for invalid PATCH bodies", async () => {
     if (skip) {
       return;

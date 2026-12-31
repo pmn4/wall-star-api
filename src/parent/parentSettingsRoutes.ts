@@ -52,6 +52,7 @@ function parseLeaderboardOptInPatchBody(raw: unknown): { leaderboard_opt_in: boo
 
 /**
  * Household leaderboard toggle + per-player show_on_leaderboard (never show_display_name_publicly).
+ * Locks parent_settings, optionally re-checks VPC on opt-in, then updates rows.
  * Does not change set_records.published_to_leaderboard.
  */
 export async function applyHouseholdLeaderboardOptIn(
@@ -59,6 +60,25 @@ export async function applyHouseholdLeaderboardOptIn(
   householdId: string,
   leaderboardOptIn: boolean,
 ): Promise<boolean> {
+  const locked = await db.query<{ leaderboard_opt_in: boolean }>(
+    `SELECT leaderboard_opt_in FROM parent_settings WHERE household_id = $1::uuid FOR UPDATE`,
+    [householdId],
+  );
+  if (!locked.rows[0]) {
+    throw new ApiError(ApiErrorCode.notFound, "Household settings not found", 404);
+  }
+
+  if (leaderboardOptIn) {
+    const hasUnder13 = await householdHasUnder13Player(db, householdId);
+    if (hasUnder13 && !(await householdPassesUnder13PublishGate(db, householdId))) {
+      throw new ApiError(
+        ApiErrorCode.parentConsentRequired,
+        "Verifiable parental consent is required before opting into the leaderboard",
+        403,
+      );
+    }
+  }
+
   const update = await db.query<{ leaderboard_opt_in: boolean }>(
     `UPDATE parent_settings
      SET leaderboard_opt_in = $2
@@ -147,22 +167,6 @@ export async function registerParentSettingsRoutes(app: FastifyInstance): Promis
     }
 
     const pool = getPool();
-
-    if (parsed.leaderboard_opt_in) {
-      const hasUnder13 = await householdHasUnder13Player(pool, principal.householdId);
-      if (hasUnder13 && !(await householdPassesUnder13PublishGate(pool, principal.householdId))) {
-        void reply
-          .status(403)
-          .send(
-            errorBody(
-              ApiErrorCode.parentConsentRequired,
-              "Verifiable parental consent is required before opting into the leaderboard",
-            ),
-          );
-        return;
-      }
-    }
-
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
