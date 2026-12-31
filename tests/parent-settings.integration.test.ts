@@ -132,6 +132,58 @@ describe("parent household settings (integration)", () => {
     expect(res.json()).toEqual({ leaderboard_opt_in: false });
   });
 
+  it("GET returns 200 false when parent_settings row is missing and does not insert a row", async () => {
+    if (skip) {
+      return;
+    }
+    const kid = await claimTeen("Missing Row Kid");
+    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+    await pool.query(`DELETE FROM parent_settings WHERE household_id = $1::uuid`, [kid.household_id]);
+
+    const before = await pool.query(`SELECT 1 FROM parent_settings WHERE household_id = $1::uuid`, [
+      kid.household_id,
+    ]);
+    expect(before.rowCount).toBe(0);
+
+    const res = await getSettings(parentToken);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ leaderboard_opt_in: false });
+
+    const after = await pool.query(`SELECT 1 FROM parent_settings WHERE household_id = $1::uuid`, [kid.household_id]);
+    expect(after.rowCount).toBe(0);
+  });
+
+  it("PATCH true creates parent_settings when missing and opts in only players present in the transaction", async () => {
+    if (skip) {
+      return;
+    }
+    const gameRef = await createPublishedTestGame(pool);
+    const markerReps = 56_000 + Math.floor(Math.random() * 1000);
+    const kid = await claimTeen(`Patch Upsert ${randomUUID().slice(0, 6)}`);
+    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+    await pool.query(`DELETE FROM parent_settings WHERE household_id = $1::uuid`, [kid.household_id]);
+
+    const setRes = await postSet(kid.device_token, kid.player_profile_id, gameRef, markerReps);
+    expect((setRes.json() as { status: string }).status).toBe("posted");
+
+    const patch = await patchSettings(parentToken, true);
+    expect(patch.statusCode).toBe(200);
+    expect(patch.json()).toEqual({ leaderboard_opt_in: true });
+
+    const settings = await pool.query<{ leaderboard_opt_in: boolean }>(
+      `SELECT leaderboard_opt_in FROM parent_settings WHERE household_id = $1::uuid`,
+      [kid.household_id],
+    );
+    expect(settings.rows[0]?.leaderboard_opt_in).toBe(true);
+
+    const privacy = await pool.query<{ show_on_leaderboard: boolean }>(
+      `SELECT show_on_leaderboard FROM player_game_privacy WHERE player_profile_id = $1::uuid`,
+      [kid.player_profile_id],
+    );
+    expect(privacy.rows[0]?.show_on_leaderboard).toBe(true);
+    expect(await playerOnLeaderboard(gameRef, markerReps)).toBe(true);
+  });
+
   it("PATCH true then GET reflects opt-in and the player appears on the games leaderboard", async () => {
     if (skip) {
       return;
@@ -467,5 +519,101 @@ describe("parent household settings (integration)", () => {
       payload: { leaderboard_opt_in: true },
     });
     expect(unauthPatch.statusCode).toBe(401);
+  });
+
+  it("concurrent PATCH settings lock and consent revoke complete without deadlock", async () => {
+    if (skip) {
+      return;
+    }
+    const kid = await claimTeen(`Deadlock Guard ${randomUUID().slice(0, 6)}`);
+    const parentId = randomUUID();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name, consent_method, consent_verified_at)
+       VALUES ($1::uuid, $2::uuid, 'VPC Parent', $3, now())`,
+      [parentId, kid.household_id, ConsentMethod.emailPlus],
+    );
+    const revokeToken = `rvk-${randomUUID()}`;
+    await pool.query(
+      `INSERT INTO parent_consent_requests (
+         household_id, parent_account_id, channel, destination,
+         code_hash, link_token_hash, revoke_token_hash, expires_at, confirmed_at
+       ) VALUES ($1::uuid, $2::uuid, 'email', 'deadlock-guard@test.local', $3, $4, $5, now() + interval '1 day', now())`,
+      [
+        kid.household_id,
+        parentId,
+        hashConsentCode("000277"),
+        hashConsentLinkToken("link-deadlock-guard"),
+        hashConsentRevokeToken(revokeToken),
+      ],
+    );
+    await patchSettings(
+      (await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true })).parentToken,
+      true,
+    );
+
+    const holding = await pool.connect();
+    try {
+      await holding.query("BEGIN");
+      await holding.query(
+        `SELECT leaderboard_opt_in FROM parent_settings WHERE household_id = $1::uuid FOR UPDATE`,
+        [kid.household_id],
+      );
+      await holding.query(
+        `SELECT id::text FROM player_profiles WHERE household_id = $1::uuid FOR SHARE`,
+        [kid.household_id],
+      );
+
+      const holderPid = (
+        await holding.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)
+      ).rows[0]?.pid;
+      expect(holderPid).toBeDefined();
+
+      const revokePromise = app.inject({
+        method: "POST",
+        url: "/v1/parent/consent/revoke",
+        payload: { revoke_token: revokeToken },
+      });
+
+      const overlapDeadline = Date.now() + 5000;
+      let revokeBlockedOnHolder = false;
+      while (Date.now() < overlapDeadline) {
+        const blocked = await pool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM pg_stat_activity blocked
+             WHERE blocked.pid <> $1::int
+               AND blocked.wait_event_type = 'Lock'
+               AND blocked.datname = current_database()
+               AND $1::int = ANY (pg_blocking_pids(blocked.pid))
+           ) AS waiting`,
+          [holderPid],
+        );
+        if (blocked.rows[0]?.waiting) {
+          revokeBlockedOnHolder = true;
+          break;
+        }
+        await new Promise((resolve) => {
+          setTimeout(resolve, 25);
+        });
+      }
+      expect(revokeBlockedOnHolder).toBe(true);
+
+      let revokeSettledBeforeCommit = false;
+      void revokePromise.then(() => {
+        revokeSettledBeforeCommit = true;
+      });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+      expect(revokeSettledBeforeCommit).toBe(false);
+
+      await holding.query("COMMIT");
+
+      const revoke = await revokePromise;
+      expect(revoke.statusCode).toBe(200);
+      expect((revoke.json() as { revoked: boolean }).revoked).toBe(true);
+    } finally {
+      holding.release();
+    }
   });
 });

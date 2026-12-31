@@ -13,12 +13,18 @@ export type ParentSettingsPatchBody = {
 
 type Db = Pool | PoolClient;
 
-async function householdHasUnder13Player(db: Db, householdId: string): Promise<boolean> {
+async function householdHasUnder13AmongLockedPlayers(
+  db: Db,
+  lockedPlayerProfileIds: readonly string[],
+): Promise<boolean> {
+  if (lockedPlayerProfileIds.length === 0) {
+    return false;
+  }
   const res = await db.query(
     `SELECT 1 FROM player_profiles
-     WHERE household_id = $1::uuid AND is_under_13 = true
+     WHERE id = ANY($1::uuid[]) AND is_under_13 = true
      LIMIT 1`,
-    [householdId],
+    [lockedPlayerProfileIds],
   );
   return (res.rowCount ?? 0) > 0;
 }
@@ -30,7 +36,7 @@ async function loadLeaderboardOptIn(db: Db, householdId: string): Promise<boolea
   );
   const row = res.rows[0];
   if (!row) {
-    throw new ApiError(ApiErrorCode.notFound, "Household settings not found", 404);
+    return false;
   }
   return row.leaderboard_opt_in;
 }
@@ -52,7 +58,7 @@ function parseLeaderboardOptInPatchBody(raw: unknown): { leaderboard_opt_in: boo
 
 /**
  * Household leaderboard toggle + per-player show_on_leaderboard (never show_display_name_publicly).
- * Locks parent_settings, optionally re-checks VPC on opt-in, then updates rows.
+ * Lock order: parent_settings (FOR UPDATE) before player_profiles (FOR SHARE); consent revoke uses the same order.
  * Does not change set_records.published_to_leaderboard.
  */
 export async function applyHouseholdLeaderboardOptIn(
@@ -60,16 +66,30 @@ export async function applyHouseholdLeaderboardOptIn(
   householdId: string,
   leaderboardOptIn: boolean,
 ): Promise<boolean> {
+  await db.query(
+    `INSERT INTO parent_settings (household_id, feed_visible_to_friends, leaderboard_opt_in)
+     VALUES ($1::uuid, false, false)
+     ON CONFLICT (household_id) DO NOTHING`,
+    [householdId],
+  );
+
   const locked = await db.query<{ leaderboard_opt_in: boolean }>(
     `SELECT leaderboard_opt_in FROM parent_settings WHERE household_id = $1::uuid FOR UPDATE`,
     [householdId],
   );
-  if (!locked.rows[0]) {
+  const settingsRow = locked.rows[0];
+  if (!settingsRow) {
     throw new ApiError(ApiErrorCode.notFound, "Household settings not found", 404);
   }
 
+  const lockedPlayers = await db.query<{ id: string }>(
+    `SELECT id::text FROM player_profiles WHERE household_id = $1::uuid FOR SHARE`,
+    [householdId],
+  );
+  const lockedPlayerIds = lockedPlayers.rows.map((r) => r.id);
+
   if (leaderboardOptIn) {
-    const hasUnder13 = await householdHasUnder13Player(db, householdId);
+    const hasUnder13 = await householdHasUnder13AmongLockedPlayers(db, lockedPlayerIds);
     if (hasUnder13 && !(await householdPassesUnder13PublishGate(db, householdId))) {
       throw new ApiError(
         ApiErrorCode.parentConsentRequired,
@@ -91,15 +111,16 @@ export async function applyHouseholdLeaderboardOptIn(
     throw new ApiError(ApiErrorCode.notFound, "Household settings not found", 404);
   }
 
-  await db.query(
-    `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
-     SELECT pp.id, $2
-     FROM player_profiles pp
-     WHERE pp.household_id = $1::uuid
-     ON CONFLICT (player_profile_id) DO UPDATE
-     SET show_on_leaderboard = EXCLUDED.show_on_leaderboard`,
-    [householdId, leaderboardOptIn],
-  );
+  if (lockedPlayerIds.length > 0) {
+    await db.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard)
+       SELECT u.id, $1
+       FROM unnest($2::uuid[]) AS u(id)
+       ON CONFLICT (player_profile_id) DO UPDATE
+       SET show_on_leaderboard = EXCLUDED.show_on_leaderboard`,
+      [leaderboardOptIn, lockedPlayerIds],
+    );
+  }
 
   return row.leaderboard_opt_in;
 }

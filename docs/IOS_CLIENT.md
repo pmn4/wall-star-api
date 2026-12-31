@@ -121,7 +121,8 @@ Updates household `leaderboard_opt_in` and sets `player_game_privacy.show_on_lea
 | 400 | `validation_error` |
 | 401 | `unauthorized` |
 | 403 | `parent_consent_required` (under-13 without VPC when opting in) |
-| 404 | `not_found` |
+
+`GET` does not return **404** when settings are missing; use `leaderboard_opt_in: false` instead.
 
 ## Parent private group name
 
