@@ -389,12 +389,9 @@ describe("parent household settings (integration)", () => {
     }
     setAllowUnverifiedU13Consent(false);
     const kid = await claimUnder13(`Revoke Then Patch ${randomUUID().slice(0, 6)}`);
-    const parentId = randomUUID();
-    await pool.query(
-      `INSERT INTO parent_accounts (id, household_id, display_name, consent_method, consent_verified_at)
-       VALUES ($1::uuid, $2::uuid, 'VPC Parent', $3, now())`,
-      [parentId, kid.household_id, ConsentMethod.emailPlus],
-    );
+    const { parentToken, parentAccountId } = await insertParentWithWspToken(pool, kid.household_id, {
+      coppaVerified: true,
+    });
     const revokeToken = `rvk-${randomUUID()}`;
     await pool.query(
       `INSERT INTO parent_consent_requests (
@@ -403,13 +400,12 @@ describe("parent household settings (integration)", () => {
        ) VALUES ($1::uuid, $2::uuid, 'email', 'post-revoke@test.local', $3, $4, $5, now() + interval '1 day', now())`,
       [
         kid.household_id,
-        parentId,
+        parentAccountId,
         hashConsentCode("000188"),
         hashConsentLinkToken("link-post-revoke"),
         hashConsentRevokeToken(revokeToken),
       ],
     );
-    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
 
     const revoke = await app.inject({
       method: "POST",
