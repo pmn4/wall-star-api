@@ -520,4 +520,62 @@ describe("parent household settings (integration)", () => {
     });
     expect(unauthPatch.statusCode).toBe(401);
   });
+
+  it("concurrent PATCH settings lock and consent revoke complete without deadlock", async () => {
+    if (skip) {
+      return;
+    }
+    const kid = await claimTeen(`Deadlock Guard ${randomUUID().slice(0, 6)}`);
+    const parentId = randomUUID();
+    await pool.query(
+      `INSERT INTO parent_accounts (id, household_id, display_name, consent_method, consent_verified_at)
+       VALUES ($1::uuid, $2::uuid, 'VPC Parent', $3, now())`,
+      [parentId, kid.household_id, ConsentMethod.emailPlus],
+    );
+    const revokeToken = `rvk-${randomUUID()}`;
+    await pool.query(
+      `INSERT INTO parent_consent_requests (
+         household_id, parent_account_id, channel, destination,
+         code_hash, link_token_hash, revoke_token_hash, expires_at, confirmed_at
+       ) VALUES ($1::uuid, $2::uuid, 'email', 'deadlock-guard@test.local', $3, $4, $5, now() + interval '1 day', now())`,
+      [
+        kid.household_id,
+        parentId,
+        hashConsentCode("000277"),
+        hashConsentLinkToken("link-deadlock-guard"),
+        hashConsentRevokeToken(revokeToken),
+      ],
+    );
+    await patchSettings(
+      (await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true })).parentToken,
+      true,
+    );
+
+    const holding = await pool.connect();
+    try {
+      await holding.query("BEGIN");
+      await holding.query(
+        `SELECT leaderboard_opt_in FROM parent_settings WHERE household_id = $1::uuid FOR UPDATE`,
+        [kid.household_id],
+      );
+      await holding.query(
+        `SELECT id::text FROM player_profiles WHERE household_id = $1::uuid FOR SHARE`,
+        [kid.household_id],
+      );
+
+      const revokePromise = app.inject({
+        method: "POST",
+        url: "/v1/parent/consent/revoke",
+        payload: { revoke_token: revokeToken },
+      });
+
+      await holding.query("COMMIT");
+
+      const revoke = await revokePromise;
+      expect(revoke.statusCode).toBe(200);
+      expect((revoke.json() as { revoked: boolean }).revoked).toBe(true);
+    } finally {
+      holding.release();
+    }
+  });
 });

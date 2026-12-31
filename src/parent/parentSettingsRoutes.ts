@@ -58,7 +58,7 @@ function parseLeaderboardOptInPatchBody(raw: unknown): { leaderboard_opt_in: boo
 
 /**
  * Household leaderboard toggle + per-player show_on_leaderboard (never show_display_name_publicly).
- * Locks parent_settings, optionally re-checks VPC on opt-in, then updates rows.
+ * Lock order: parent_settings (FOR UPDATE) before player_profiles (FOR SHARE); consent revoke uses the same order.
  * Does not change set_records.published_to_leaderboard.
  */
 export async function applyHouseholdLeaderboardOptIn(

@@ -407,8 +407,9 @@ export function registerParentConsentRoutes(
            WHERE id = $1::uuid`,
           [row.parent_account_id, ConsentMethod.revoked, now],
         );
-        await clearPrivateGroupNamesForParentAccount(client, row.parent_account_id);
+        // Lock order: parent_settings before player_profiles (matches PATCH /v1/parent/settings).
         await clearLeaderboardOptInForParentAccount(client, row.parent_account_id);
+        await clearPrivateGroupNamesForParentAccount(client, row.parent_account_id);
       }
 
       await client.query("COMMIT");
