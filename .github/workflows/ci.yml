@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main, "cursor/**"]
@@ -28,12 +31,62 @@ jobs:
       DATABASE_URL_MIGRATE: postgres://wallstar:wallstar@localhost:5432/wallstar
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - name: Resolve migration comparison ref
+        id: migration_base
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "ref=origin/${BASE_REF}" >> "$GITHUB_OUTPUT"
+            echo "fetch_pr_base=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            BEFORE="${{ github.event.before }}"
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              BEFORE="HEAD~1"
+            fi
+            echo "ref=${BEFORE}" >> "$GITHUB_OUTPUT"
+            echo "fetch_pr_base=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch migration comparison ref
+        if: steps.migration_base.outputs.fetch_pr_base == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch origin "$BASE_REF"
+      - name: Ensure migration comparison ref exists
+        if: steps.migration_base.outputs.ref != ''
+        env:
+          MIGRATION_BASE_REF: ${{ steps.migration_base.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if git cat-file -e "${MIGRATION_BASE_REF}^{commit}" 2>/dev/null; then
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "push" ]; then
+            git fetch origin "${MIGRATION_BASE_REF}" --depth=1 2>/dev/null || true
+          fi
+          if git cat-file -e "${MIGRATION_BASE_REF}^{commit}" 2>/dev/null; then
+            exit 0
+          fi
+          echo "Migration comparison ref ${MIGRATION_BASE_REF} is not available in this checkout." >&2
+          exit 1
+      - name: Check migration timestamp order
+        if: steps.migration_base.outputs.ref != ''
+        env:
+          MIGRATION_BASE_REF: ${{ steps.migration_base.outputs.ref }}
+        run: npm run ci:check-migration-order -- --base "$MIGRATION_BASE_REF"
+      - name: Prove migration upgrade path
+        if: steps.migration_base.outputs.ref != ''
+        env:
+          MIGRATION_BASE_REF: ${{ steps.migration_base.outputs.ref }}
+        run: bash scripts/ci/prove-migration-upgrade.sh "$MIGRATION_BASE_REF"
       # Schema must exist before integration tests hit Postgres in CI.
       - run: npm run migrate
       - run: npm test
