@@ -802,9 +802,10 @@ describe("multi-player device household routes (integration)", () => {
       payload: { device_install_id: victimInstall },
     });
     expect(victimMint.statusCode).toBe(201);
-    expect(typeof (victimMint.json() as { device_token: string }).device_token).toBe("string");
+    const victimMintToken = (victimMint.json() as { device_token: string }).device_token;
+    expect(typeof victimMintToken).toBe("string");
 
-    const victimSet = await postSet(victimBody.device_token, victimBody.player_profile_id, 7);
+    const victimSet = await postSet(victimMintToken, victimBody.player_profile_id, 7);
     expect(victimSet.statusCode).toBe(201);
   });
 
