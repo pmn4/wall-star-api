@@ -1,6 +1,11 @@
 import type { PoolClient } from "pg";
 
 import { canPublishForPlayer } from "../../internal/privacy/canPublishForPlayer.js";
+import { isInviteUnavailable } from "../inviteEligibility.js";
+import {
+  inviterStillEligible,
+  type InviteRedeemRow,
+} from "../invites/redeemCommunityInvite.js";
 import {
   insertChallengeCommunity,
   type GroupCreatePayload,
@@ -23,6 +28,22 @@ export type GroupJoinPayload = {
   invite_id: string;
 };
 
+async function loadInviteForGroupJoinApproval(
+  client: PoolClient,
+  inviteId: string,
+): Promise<InviteRedeemRow | null> {
+  const res = await client.query<InviteRedeemRow>(
+    `SELECT id::text, code, purpose, community_id::text, household_id::text,
+            created_by_player_profile_id::text,
+            expires_at, max_uses, use_count
+     FROM invites
+     WHERE id = $1::uuid
+     FOR UPDATE`,
+    [inviteId],
+  );
+  return res.rows[0] ?? null;
+}
+
 export async function executeGroupCreateApproval(
   client: PoolClient,
   row: ApprovalRequestRow,
@@ -44,7 +65,9 @@ export async function executeGroupCreateApproval(
 export async function executeGroupJoinApproval(
   client: PoolClient,
   row: ApprovalRequestRow,
-): Promise<{ communityId: string } | { error: "consent" | "invalid_payload" }> {
+): Promise<
+  { communityId: string } | { error: "consent" | "invalid_payload" | "invite_expired" }
+> {
   if (!(await canPublishForPlayer(client, row.player_profile_id))) {
     return { error: "consent" };
   }
@@ -52,6 +75,21 @@ export async function executeGroupJoinApproval(
   if (!payload?.community_id) {
     return { error: "invalid_payload" };
   }
+
+  let lockedInvite: InviteRedeemRow | null = null;
+  if (payload.invite_id) {
+    lockedInvite = await loadInviteForGroupJoinApproval(client, payload.invite_id);
+    if (
+      !lockedInvite ||
+      lockedInvite.purpose !== "community" ||
+      lockedInvite.community_id !== payload.community_id ||
+      isInviteUnavailable(lockedInvite) ||
+      !(await inviterStillEligible(client, lockedInvite, payload.community_id))
+    ) {
+      return { error: "invite_expired" };
+    }
+  }
+
   const existing = await client.query(
     `SELECT 1 FROM community_memberships
      WHERE community_id = $1::uuid AND player_profile_id = $2::uuid AND left_at IS NULL`,
@@ -60,6 +98,7 @@ export async function executeGroupJoinApproval(
   if ((existing.rowCount ?? 0) > 0) {
     return { communityId: payload.community_id };
   }
+
   await client.query(
     `INSERT INTO community_memberships (community_id, player_profile_id, role, left_at)
      VALUES ($1::uuid, $2::uuid, 'member', NULL)
@@ -67,8 +106,19 @@ export async function executeGroupJoinApproval(
      DO UPDATE SET left_at = NULL, role = 'member'`,
     [payload.community_id, row.player_profile_id],
   );
-  if (payload.invite_id) {
-    await client.query(`UPDATE invites SET use_count = use_count + 1 WHERE id = $1::uuid`, [payload.invite_id]);
+
+  if (lockedInvite) {
+    const bumped = await client.query(
+      `UPDATE invites
+       SET use_count = use_count + 1
+       WHERE id = $1::uuid
+         AND (max_uses IS NULL OR (max_uses > 0 AND use_count < max_uses))
+       RETURNING id`,
+      [lockedInvite.id],
+    );
+    if ((bumped.rowCount ?? 0) === 0) {
+      return { error: "invite_expired" };
+    }
   }
   return { communityId: payload.community_id };
 }

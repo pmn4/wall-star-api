@@ -693,4 +693,287 @@ describe("private groups, invites, and parent approval (integration)", () => {
     });
     expectNoSensitiveGroupFields(approvalGet.json());
   });
+
+  it("onboarding claim with community invite code returns invite_wrong_purpose", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Claim Gate");
+    const code = (
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${communityId}/invites`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      })
+    ).json().invite.code as string;
+    const useBefore = await pool.query<{ use_count: number }>(
+      `SELECT use_count FROM invites WHERE UPPER(code) = UPPER($1)`,
+      [code],
+    );
+    const claim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Stray",
+        age_band: "teen",
+        device_install_id: randomUUID(),
+        invite_code: code,
+      },
+    });
+    expect(claim.statusCode).toBe(400);
+    expect(claim.json().code).toBe("invite_wrong_purpose");
+    const inOwnerHousehold = await pool.query(
+      `SELECT 1 FROM player_profiles pp
+       WHERE pp.household_id = $1::uuid AND pp.display_name = 'Stray'`,
+      [owner.household_id],
+    );
+    expect(inOwnerHousehold.rowCount ?? 0).toBe(0);
+    const useAfter = await pool.query<{ use_count: number }>(
+      `SELECT use_count FROM invites WHERE UPPER(code) = UPPER($1)`,
+      [code],
+    );
+    expect(useAfter.rows[0]?.use_count).toBe(useBefore.rows[0]?.use_count);
+  });
+
+  it("GET /v1/invites lists household-purpose invites only", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "List Filter");
+    await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/invites`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    const householdInvite = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { game_id: SEED_GAME },
+    });
+    expect(householdInvite.statusCode).toBe(201);
+    const householdId = householdInvite.json().invite.id as string;
+    const communityRow = await pool.query<{ id: string }>(
+      `SELECT id::text FROM invites
+       WHERE household_id = $1::uuid AND purpose = 'community'
+       ORDER BY created_at DESC LIMIT 1`,
+      [owner.household_id],
+    );
+    const list = await app.inject({
+      method: "GET",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(list.statusCode).toBe(200);
+    const listedIds = (list.json().invites as { id: string }[]).map((i) => i.id);
+    expect(listedIds).toContain(householdId);
+    expect(listedIds).not.toContain(communityRow.rows[0]?.id);
+    for (const id of listedIds) {
+      const purpose = await pool.query<{ purpose: string }>(
+        `SELECT purpose FROM invites WHERE id = $1::uuid`,
+        [id],
+      );
+      expect(purpose.rows[0]?.purpose).toBe("household");
+    }
+  });
+
+  it("household invite create does not attach a private community", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const privateName = "Secret Squad Name";
+    const communityId = await createChallenge(owner.device_token, privateName);
+    const created = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { game_id: SEED_GAME, community_id: communityId },
+    });
+    expect(created.statusCode).toBe(403);
+    const ok = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { game_id: SEED_GAME },
+    });
+    expect(ok.statusCode).toBe(201);
+    const row = await pool.query<{ community_id: string | null }>(
+      `SELECT community_id::text FROM invites WHERE id = $1::uuid`,
+      [ok.json().invite.id as string],
+    );
+    expect(row.rows[0]?.community_id).toBeNull();
+    const resolved = await app.inject({
+      method: "GET",
+      url: `/v1/invites/resolve/${ok.json().invite.code as string}`,
+    });
+    expect(resolved.json().invite.community_name).not.toBe(privateName);
+  });
+
+  it("redeem returns 410 when expires_at is in the past", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Expired");
+    const code = (
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${communityId}/invites`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      })
+    ).json().invite.code as string;
+    await pool.query(
+      `UPDATE invites SET expires_at = now() - interval '1 hour' WHERE UPPER(code) = UPPER($1)`,
+      [code],
+    );
+    const teen = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${teen.device_token}` },
+      payload: { code },
+    });
+    expect(res.statusCode).toBe(410);
+  });
+
+  it("repeated under-13 redeem returns same pending approval_request_id", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Dup Pending");
+    const code = (
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${communityId}/invites`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      })
+    ).json().invite.code as string;
+    const kid = await claimKid(`Theo ${randomUUID().slice(0, 4)}`);
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: { code },
+    });
+    expect(first.statusCode).toBe(202);
+    const id1 = first.json().approval_request_id as string;
+    const second = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: { code },
+    });
+    expect(second.statusCode).toBe(202);
+    expect(second.json().approval_request_id).toBe(id1);
+    const count = await pool.query<{ n: number }>(
+      `SELECT COUNT(*)::int AS n FROM parent_approval_requests
+       WHERE player_profile_id = $1::uuid AND request_type = 'group_join' AND status = 'pending'`,
+      [kid.player_profile_id],
+    );
+    expect(count.rows[0]?.n).toBe(1);
+  });
+
+  it("parent approve group_join after invite expiry returns 410 with no membership", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Approve Exp");
+    const code = (
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${communityId}/invites`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      })
+    ).json().invite.code as string;
+    const kid = await claimKid(`Theo ${randomUUID().slice(0, 4)}`);
+    await pool.query(
+      `UPDATE parent_accounts SET consent_method = $2, consent_verified_at = now() WHERE household_id = $1::uuid`,
+      [kid.household_id, ConsentMethod.emailPlus],
+    );
+    const pending = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: { code },
+    });
+    const approvalId = pending.json().approval_request_id as string;
+    await pool.query(
+      `UPDATE invites SET expires_at = now() - interval '1 hour' WHERE UPPER(code) = UPPER($1)`,
+      [code],
+    );
+    const parent = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+    const approve = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${approvalId}/approve`,
+      headers: { authorization: `Bearer ${parent.parentToken}` },
+    });
+    expect(approve.statusCode).toBe(410);
+    const membership = await pool.query(
+      `SELECT 1 FROM community_memberships
+       WHERE community_id = $1::uuid AND player_profile_id = $2::uuid AND left_at IS NULL`,
+      [communityId, kid.player_profile_id],
+    );
+    expect(membership.rowCount ?? 0).toBe(0);
+    const statusRow = await pool.query<{ status: string }>(
+      `SELECT status::text FROM parent_approval_requests WHERE id = $1::uuid`,
+      [approvalId],
+    );
+    expect(statusRow.rows[0]?.status).toBe("pending");
+  });
+
+  it("parent approve group_join when invite is used up returns 410", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Approve Max");
+    const code = (
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${communityId}/invites`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      })
+    ).json().invite.code as string;
+    const kid = await claimKid(`Theo ${randomUUID().slice(0, 4)}`);
+    await pool.query(
+      `UPDATE parent_accounts SET consent_method = $2, consent_verified_at = now() WHERE household_id = $1::uuid`,
+      [kid.household_id, ConsentMethod.emailPlus],
+    );
+    const pending = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: { code },
+    });
+    const approvalId = pending.json().approval_request_id as string;
+    await pool.query(
+      `UPDATE invites SET max_uses = 1, use_count = 1 WHERE UPPER(code) = UPPER($1)`,
+      [code],
+    );
+    const parent = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+    const approve = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${approvalId}/approve`,
+      headers: { authorization: `Bearer ${parent.parentToken}` },
+    });
+    expect(approve.statusCode).toBe(410);
+    const membership = await pool.query(
+      `SELECT 1 FROM community_memberships
+       WHERE community_id = $1::uuid AND player_profile_id = $2::uuid AND left_at IS NULL`,
+      [communityId, kid.player_profile_id],
+    );
+    expect(membership.rowCount ?? 0).toBe(0);
+  });
 });

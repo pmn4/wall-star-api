@@ -303,6 +303,12 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
               );
             return;
           }
+          if (joined.error === "invite_expired") {
+            void reply
+              .status(410)
+              .send(errorBody(ApiErrorCode.inviteExpired, "This invite link has expired."));
+            return;
+          }
           void reply.status(409).send(errorBody(ApiErrorCode.conflict, "Could not complete join from approval"));
           return;
         }

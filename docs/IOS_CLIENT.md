@@ -19,6 +19,7 @@ All non-2xx JSON bodies:
 |--------|------|----------------|
 | `not_found` | 404 | `InviteServiceError.serverError` |
 | `invite_expired` | 410 | `InviteServiceError.expired` |
+| `invite_wrong_purpose` | 400 | Community code on onboarding claim; use `POST /v1/invites/redeem` |
 | `validation_error` | 400 | `InviteServiceError.serverError` |
 | `internal_error` | 503 | `InviteServiceError.serverError` |
 | `rate_limited` | 429 | Back off and retry (public reads + onboarding claim) |

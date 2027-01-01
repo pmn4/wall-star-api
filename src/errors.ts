@@ -15,6 +15,8 @@ export const ApiErrorCode = {
   /** Under-13 household lacks VPC required for leaderboard opt-in. */
   parentConsentRequired: "parent_consent_required",
   inviteExpired: "invite_expired",
+  /** Community invite code used on onboarding claim; use POST /v1/invites/redeem instead. */
+  inviteWrongPurpose: "invite_wrong_purpose",
   /** Parent account lacks a stored 18+ declared age range signal. */
   adultSignalRequired: "adult_signal_required",
   /** Community owner must transfer ownership or delete the group before leaving. */

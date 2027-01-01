@@ -98,6 +98,22 @@ export async function redeemCommunityInvite(
   }
 
   if (isUnder13) {
+    const existingPending = await client.query<{ id: string }>(
+      `SELECT id::text FROM parent_approval_requests
+       WHERE player_profile_id = $1::uuid
+         AND request_type = $2
+         AND status = 'pending'
+         AND payload->>'community_id' = $3
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [playerProfileId, REQUEST_TYPE_GROUP_JOIN, invite.community_id],
+    );
+    if (existingPending.rows[0]?.id) {
+      return {
+        status: "pending_parent_approval",
+        approvalRequestId: existingPending.rows[0].id,
+      };
+    }
     const payload: GroupJoinPayload = { community_id: invite.community_id, invite_id: invite.id };
     const pending = await client.query<{ id: string }>(
       `INSERT INTO parent_approval_requests (
