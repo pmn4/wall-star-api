@@ -1,7 +1,5 @@
 import type { FastifyInstance } from "fastify";
 
-import { requireParentPrincipal } from "../../internal/privacy/parentRouteGuard.js";
-import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
 import { registerStub } from "./stub.js";
 
 export async function registerV1Routes(app: FastifyInstance): Promise<void> {
@@ -21,25 +19,6 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
   // §4.5 — households & parent zone
   registerStub(app, "POST", "/v1/households");
   registerStub(app, "GET", "/v1/households/me");
-  registerStub(
-    app,
-    "GET",
-    "/v1/parent/approvals",
-    async (request, reply) => {
-      try {
-        await requireParentPrincipal(request, reply);
-      } catch (err) {
-        if (err instanceof ApiError) {
-          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
-          return;
-        }
-        throw err;
-      }
-      void reply.status(501).send(
-        errorBody(ApiErrorCode.notImplemented, "Stub: list parent approvals"),
-      );
-    },
-  );
 
   // §4.6 — communities (registerCommunityRoutes), feed (registerFeedRoutes), badges
   registerStub(app, "GET", "/v1/badges");

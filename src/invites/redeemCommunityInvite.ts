@@ -109,9 +109,21 @@ export async function redeemCommunityInvite(
       [playerProfileId, REQUEST_TYPE_GROUP_JOIN, invite.community_id],
     );
     if (existingPending.rows[0]?.id) {
+      const approvalRequestId = existingPending.rows[0].id;
+      const refreshedPayload: GroupJoinPayload = {
+        community_id: invite.community_id,
+        invite_id: invite.id,
+      };
+      await client.query(
+        `UPDATE parent_approval_requests
+         SET payload = $2::jsonb
+         WHERE id = $1::uuid
+           AND status = 'pending'`,
+        [approvalRequestId, JSON.stringify(refreshedPayload)],
+      );
       return {
         status: "pending_parent_approval",
-        approvalRequestId: existingPending.rows[0].id,
+        approvalRequestId,
       };
     }
     const payload: GroupJoinPayload = { community_id: invite.community_id, invite_id: invite.id };

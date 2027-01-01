@@ -121,6 +121,24 @@ One physical install can hold **one `wst_` token per player profile** (Keychain 
 
 `device_install_claims` still binds the **first** claimed player per install (`POST /v1/onboarding/claim` replay returns that player). Details: `docs/notes/multi-player-device.md`.
 
+## Parent approval queue
+
+Linked parents (`Authorization: Bearer wsp_…`). Full contract: `docs/notes/parent-approvals.md`.
+
+### `GET /v1/parent/approvals`
+
+Optional `?status=pending|approved|denied` (default `pending`).
+
+**200:** `{ "approvals": [ { "approval_request_id", "request_type", "player_profile_id", "player_alias", "created_at", "status", "summary" } ] }` — household only, newest first, max 100.
+
+### `POST /v1/parent/approvals/:requestId/approve`
+
+**200** when pending and allowed. **404** for unknown id or another household. **409** when not pending. **403** `parent_consent_required`; **410** `invite_expired` on stale `group_join`.
+
+### `POST /v1/parent/approvals/:requestId/deny`
+
+**200** `{ "id", "status": "denied", "request_type" }`. **404** / **409** same semantics as approve.
+
 ## Parent household settings
 
 Linked parents (`Authorization: Bearer wsp_…`).

@@ -252,6 +252,70 @@ describe("multi-player device household routes (integration)", () => {
     expect(pub.rows[0]?.published_to_leaderboard).toBe(true);
   });
 
+  it("GET /v1/parent/approvals lists sibling under-13 pending and parent-created under-13 approved", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const teen = await claimOnInstall(THEO_NAME, "teen", installId);
+    const teenBody = teen.json() as { device_token: string; household_id: string };
+    const { parentToken } = await insertParentWithWspToken(pool, teenBody.household_id);
+
+    const siblingKid = await app.inject({
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${teenBody.device_token}` },
+      payload: {
+        display_name: MIA_NAME,
+        age_band: "under13",
+        device_install_id: installId,
+      },
+    });
+    expect(siblingKid.statusCode).toBe(201);
+    const siblingBody = siblingKid.json() as { player_profile_id: string; approval_request_id: string };
+
+    const parentKid = await app.inject({
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${parentToken}` },
+      payload: {
+        display_name: "Kid Parent Added",
+        age_band: "under13",
+        device_install_id: installId,
+      },
+    });
+    expect(parentKid.statusCode).toBe(201);
+    const parentBody = parentKid.json() as { player_profile_id: string };
+
+    const pending = await app.inject({
+      method: "GET",
+      url: "/v1/parent/approvals?status=pending",
+      headers: { authorization: `Bearer ${parentToken}` },
+    });
+    expect(pending.statusCode).toBe(200);
+    const pendingRows = (pending.json() as {
+      approvals: { player_profile_id: string; status: string; request_type: string }[];
+    }).approvals;
+    const siblingPending = pendingRows.find((r) => r.player_profile_id === siblingBody.player_profile_id);
+    expect(siblingPending?.status).toBe("pending");
+    expect(siblingPending?.request_type).toBe("onboarding_claim");
+    expect(pendingRows.some((r) => r.player_profile_id === parentBody.player_profile_id)).toBe(false);
+
+    const approved = await app.inject({
+      method: "GET",
+      url: "/v1/parent/approvals?status=approved",
+      headers: { authorization: `Bearer ${parentToken}` },
+    });
+    expect(approved.statusCode).toBe(200);
+    const approvedRows = (approved.json() as {
+      approvals: { player_profile_id: string; status: string; request_type: string }[];
+    }).approvals;
+    const parentApproved = approvedRows.find((r) => r.player_profile_id === parentBody.player_profile_id);
+    expect(parentApproved?.status).toBe("approved");
+    expect(parentApproved?.request_type).toBe("onboarding_claim");
+    expect(approvedRows.some((r) => r.player_profile_id === siblingBody.player_profile_id)).toBe(false);
+  });
+
   it("profile picker lists household players with aliases only", async () => {
     if (skip) {
       return;
