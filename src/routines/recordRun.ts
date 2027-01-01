@@ -21,7 +21,8 @@ export function isPgUniqueViolation(err: unknown): boolean {
 
 type ExistingRun = {
   id: string;
-  client_run_id: string;
+  routine_id: string;
+  completed_at: Date | null;
 };
 
 export type RunRecordPayload = {
@@ -35,13 +36,44 @@ async function findExistingRun(
   playerProfileId: string,
   clientRunId: string,
 ): Promise<ExistingRun | null> {
-  const res = await pool.query<ExistingRun>(
-    `SELECT id::text, client_run_id::text FROM routine_runs
+  const res = await pool.query<{
+    id: string;
+    routine_id: string;
+    completed_at: Date | null;
+  }>(
+    `SELECT id::text, routine_id::text, completed_at FROM routine_runs
      WHERE player_profile_id = $1::uuid AND client_run_id = $2::uuid
      LIMIT 1`,
     [playerProfileId, clientRunId],
   );
-  return res.rows[0] ?? null;
+  const row = res.rows[0];
+  if (!row) {
+    return null;
+  }
+  return row;
+}
+
+function assertExistingRunMatchesRoutine(existing: ExistingRun, routineId: string): void {
+  if (existing.routine_id.toLowerCase() !== routineId.toLowerCase()) {
+    throw new ApiError(ApiErrorCode.conflict, "client_run_id_reused", 409);
+  }
+}
+
+async function payloadForExistingRun(
+  pool: Pool,
+  routineId: string,
+  playerProfileId: string,
+  existing: ExistingRun,
+): Promise<RunRecordPayload> {
+  assertExistingRunMatchesRoutine(existing, routineId);
+  const new_bests = await computeNewBestsForRun(
+    pool,
+    routineId,
+    playerProfileId,
+    existing.id,
+    existing.completed_at,
+  );
+  return { run_id: existing.id, new_bests, idempotent: true };
 }
 
 async function loadActiveSetsForRun(
@@ -121,14 +153,7 @@ export async function recordRoutineRun(
 ): Promise<RunRecordPayload> {
   const existing = await findExistingRun(pool, playerProfileId, body.clientRunId);
   if (existing) {
-    const new_bests = await computeNewBestsForRun(
-      pool,
-      routineId,
-      playerProfileId,
-      existing.id,
-      null,
-    );
-    return { run_id: existing.id, new_bests, idempotent: true };
+    return payloadForExistingRun(pool, routineId, playerProfileId, existing);
   }
 
   const activeSets = await loadActiveSetsForRun(pool, routineId);
@@ -148,14 +173,7 @@ export async function recordRoutineRun(
     if (isPgUniqueViolation(err)) {
       const raced = await findExistingRun(pool, playerProfileId, body.clientRunId);
       if (raced) {
-        const new_bests = await computeNewBestsForRun(
-          pool,
-          routineId,
-          playerProfileId,
-          raced.id,
-          null,
-        );
-        return { run_id: raced.id, new_bests, idempotent: true };
+        return payloadForExistingRun(pool, routineId, playerProfileId, raced);
       }
     }
     throw err;

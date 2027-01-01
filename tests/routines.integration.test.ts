@@ -251,8 +251,15 @@ describe("player private routines (integration)", () => {
       },
     });
     expect(replay.statusCode).toBe(200);
-    expect((replay.json() as { idempotent: boolean }).idempotent).toBe(true);
-    expect((replay.json() as { run_id: string }).run_id).toBe((run2.json() as { run_id: string }).run_id);
+    const run2Body = run2.json() as { run_id: string; new_bests: unknown[]; idempotent: boolean };
+    const replayBody = replay.json() as { run_id: string; new_bests: unknown[]; idempotent: boolean };
+    expect(run2Body.idempotent).toBe(false);
+    expect(replayBody.idempotent).toBe(true);
+    expect(replayBody.run_id).toBe(run2Body.run_id);
+    expect(replayBody.new_bests).toEqual(run2Body.new_bests);
+    expect(
+      (run2Body.new_bests as { scope: string }[]).some((entry) => entry.scope === "routine"),
+    ).toBe(true);
 
     const badMetric = await app.inject({
       method: "POST",
@@ -304,6 +311,127 @@ describe("player private routines (integration)", () => {
     };
     expect(bestsBody.routine_best?.total_elapsed_ms).toBe(40_000);
     expect(bestsBody.set_bests[0]?.best?.elapsed_ms).toBe(40_000);
+  });
+
+  it("DELETE returns 204 after a run and removes runs, results, and sets", async () => {
+    if (skip) {
+      return;
+    }
+    const pool = getPool();
+    const player = await claimTeen("Theo Delete");
+    const auth = { authorization: `Bearer ${player.device_token}` };
+    const routine = await createRoutine(player.device_token, "Delete Me", [
+      setPayload("right", { type: "for_time", reps: 10 }),
+    ]);
+    const started = new Date().toISOString();
+    await app.inject({
+      method: "POST",
+      url: `/v1/routines/${routine.id}/runs`,
+      headers: auth,
+      payload: {
+        client_run_id: randomUUID(),
+        started_at: started,
+        completed_at: new Date().toISOString(),
+        results: [{ routine_set_id: routine.sets[0]!.id, elapsed_ms: 9000, completed: true }],
+      },
+    });
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/v1/routines/${routine.id}`,
+      headers: auth,
+    });
+    expect(del.statusCode).toBe(204);
+    const runs = await pool.query(
+      `SELECT 1 FROM routine_runs WHERE routine_id = $1::uuid LIMIT 1`,
+      [routine.id],
+    );
+    const sets = await pool.query(
+      `SELECT 1 FROM routine_sets WHERE routine_id = $1::uuid LIMIT 1`,
+      [routine.id],
+    );
+    const results = await pool.query(
+      `SELECT 1 FROM routine_set_results rsr
+       JOIN routine_runs rr ON rr.id = rsr.run_id
+       WHERE rr.routine_id = $1::uuid LIMIT 1`,
+      [routine.id],
+    );
+    expect(runs.rowCount).toBe(0);
+    expect(sets.rowCount).toBe(0);
+    expect(results.rowCount).toBe(0);
+  });
+
+  it("returns 409 conflict when client_run_id is reused on another routine", async () => {
+    if (skip) {
+      return;
+    }
+    const player = await claimTeen("Theo Cross Run");
+    const auth = { authorization: `Bearer ${player.device_token}` };
+    const a = await createRoutine(player.device_token, "Routine A", [
+      setPayload("right", { type: "for_time", reps: 10 }),
+    ]);
+    const b = await createRoutine(player.device_token, "Routine B", [
+      setPayload("left", { type: "for_time", reps: 15 }),
+    ]);
+    const clientRunId = randomUUID();
+    const started = new Date().toISOString();
+    await app.inject({
+      method: "POST",
+      url: `/v1/routines/${a.id}/runs`,
+      headers: auth,
+      payload: {
+        client_run_id: clientRunId,
+        started_at: started,
+        completed_at: new Date().toISOString(),
+        results: [{ routine_set_id: a.sets[0]!.id, elapsed_ms: 5000, completed: true }],
+      },
+    });
+    const cross = await app.inject({
+      method: "POST",
+      url: `/v1/routines/${b.id}/runs`,
+      headers: auth,
+      payload: {
+        client_run_id: clientRunId,
+        started_at: started,
+        completed_at: new Date().toISOString(),
+        results: [{ routine_set_id: b.sets[0]!.id, elapsed_ms: 4000, completed: true }],
+      },
+    });
+    expect(cross.statusCode).toBe(409);
+    expect(cross.json()).toEqual({ code: "conflict", message: "client_run_id_reused" });
+  });
+
+  it("counts set bests from completed results even when the run has no completed_at", async () => {
+    if (skip) {
+      return;
+    }
+    const player = await claimTeen("Theo Partial");
+    const auth = { authorization: `Bearer ${player.device_token}` };
+    const routine = await createRoutine(player.device_token, "Partial Run", [
+      setPayload("right", { type: "for_time", reps: 20 }),
+    ]);
+    const started = new Date().toISOString();
+    await app.inject({
+      method: "POST",
+      url: `/v1/routines/${routine.id}/runs`,
+      headers: auth,
+      payload: {
+        client_run_id: randomUUID(),
+        started_at: started,
+        results: [{ routine_set_id: routine.sets[0]!.id, elapsed_ms: 18_000, completed: true }],
+      },
+    });
+    const bests = await app.inject({
+      method: "GET",
+      url: `/v1/routines/${routine.id}/bests`,
+      headers: auth,
+    });
+    expect(bests.statusCode).toBe(200);
+    const body = bests.json() as {
+      routine_best: unknown;
+      set_bests: { best: { elapsed_ms: number } | null }[];
+    };
+    expect(body.routine_best).toBeNull();
+    expect(body.set_bests[0]?.best?.elapsed_ms).toBe(18_000);
   });
 
   it("keeps personal bests after routine edit retires old sets", async () => {

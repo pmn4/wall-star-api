@@ -89,7 +89,7 @@ exports.up = (pgm) => {
       type: "uuid",
       notNull: true,
       references: "routine_sets",
-      onDelete: "restrict",
+      onDelete: "cascade",
     },
     elapsed_ms: { type: "bigint" },
     reps: { type: "integer" },
@@ -107,6 +107,14 @@ exports.up = (pgm) => {
         OR (elapsed_ms IS NULL AND reps IS NULL AND longest_streak IS NOT NULL)
         OR (elapsed_ms IS NULL AND reps IS NULL AND longest_streak IS NULL AND completed = false)
       );
+    ALTER TABLE routine_runs ADD CONSTRAINT routine_runs_total_elapsed_ms_nonneg
+      CHECK (total_elapsed_ms IS NULL OR total_elapsed_ms >= 0);
+    ALTER TABLE routine_set_results ADD CONSTRAINT routine_set_results_elapsed_ms_nonneg
+      CHECK (elapsed_ms IS NULL OR elapsed_ms >= 0);
+    ALTER TABLE routine_set_results ADD CONSTRAINT routine_set_results_reps_nonneg
+      CHECK (reps IS NULL OR reps >= 0);
+    ALTER TABLE routine_set_results ADD CONSTRAINT routine_set_results_longest_streak_nonneg
+      CHECK (longest_streak IS NULL OR longest_streak >= 0);
   `);
 };
 

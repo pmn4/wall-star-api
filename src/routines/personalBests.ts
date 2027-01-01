@@ -64,38 +64,41 @@ async function bestForSet(
   switch (goalType) {
     case "for_time":
       sql = `
-        SELECT rsr.elapsed_ms::text AS v, rr.id::text AS run_id, rr.completed_at
+        SELECT rsr.elapsed_ms::text AS v, rr.id::text AS run_id,
+               COALESCE(rr.completed_at, rr.created_at) AS achieved_at
         FROM routine_set_results rsr
         JOIN routine_runs rr ON rr.id = rsr.run_id
         WHERE rsr.routine_set_id = $1::uuid
           AND rr.player_profile_id = $2::uuid
           AND rsr.completed = true
           AND rsr.elapsed_ms IS NOT NULL
-        ORDER BY rsr.elapsed_ms ASC, rr.completed_at ASC
+        ORDER BY rsr.elapsed_ms ASC, COALESCE(rr.completed_at, rr.created_at) ASC
         LIMIT 1`;
       break;
     case "max_reps":
       sql = `
-        SELECT rsr.reps::text AS v, rr.id::text AS run_id, rr.completed_at
+        SELECT rsr.reps::text AS v, rr.id::text AS run_id,
+               COALESCE(rr.completed_at, rr.created_at) AS achieved_at
         FROM routine_set_results rsr
         JOIN routine_runs rr ON rr.id = rsr.run_id
         WHERE rsr.routine_set_id = $1::uuid
           AND rr.player_profile_id = $2::uuid
           AND rsr.completed = true
           AND rsr.reps IS NOT NULL
-        ORDER BY rsr.reps DESC, rr.completed_at ASC
+        ORDER BY rsr.reps DESC, COALESCE(rr.completed_at, rr.created_at) ASC
         LIMIT 1`;
       break;
     case "streak":
       sql = `
-        SELECT rsr.longest_streak::text AS v, rr.id::text AS run_id, rr.completed_at
+        SELECT rsr.longest_streak::text AS v, rr.id::text AS run_id,
+               COALESCE(rr.completed_at, rr.created_at) AS achieved_at
         FROM routine_set_results rsr
         JOIN routine_runs rr ON rr.id = rsr.run_id
         WHERE rsr.routine_set_id = $1::uuid
           AND rr.player_profile_id = $2::uuid
           AND rsr.completed = true
           AND rsr.longest_streak IS NOT NULL
-        ORDER BY rsr.longest_streak DESC, rr.completed_at ASC
+        ORDER BY rsr.longest_streak DESC, COALESCE(rr.completed_at, rr.created_at) ASC
         LIMIT 1`;
       break;
     default: {
@@ -103,15 +106,15 @@ async function bestForSet(
       throw new Error(String(_exhaustive));
     }
   }
-  const res = await pool.query<{ v: string; run_id: string; completed_at: Date | null }>(sql, [
+  const res = await pool.query<{ v: string; run_id: string; achieved_at: Date }>(sql, [
     setId,
     playerProfileId,
   ]);
   const row = res.rows[0];
-  if (!row?.completed_at) {
+  if (!row) {
     return { routine_set_id: setId, goal_type: goalType, best: null, run_id: null, achieved_at: null };
   }
-  const achievedAt = row.completed_at.toISOString();
+  const achievedAt = row.achieved_at.toISOString();
   const num = Number(row.v);
   switch (goalType) {
     case "for_time":
