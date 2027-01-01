@@ -15,6 +15,10 @@ export const ApiErrorCode = {
   /** Under-13 household lacks VPC required for leaderboard opt-in. */
   parentConsentRequired: "parent_consent_required",
   inviteExpired: "invite_expired",
+  /** Parent account lacks a stored 18+ declared age range signal. */
+  adultSignalRequired: "adult_signal_required",
+  /** Community owner must transfer ownership or delete the group before leaving. */
+  ownerMustTransferOrDelete: "owner_must_transfer_or_delete",
   alreadyClaimed: "already_claimed",
   consentDeliveryUnavailable: "consent_delivery_unavailable",
   /** Pending consent code burned after too many failed confirm attempts. */

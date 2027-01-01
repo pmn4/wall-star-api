@@ -19,6 +19,10 @@ import {
   resolveHouseholdInviterName,
   resolvePublicInviterName,
 } from "../invites/inviterDisplayName.js";
+import {
+  loadInviteForRedeem,
+  redeemCommunityInvite,
+} from "../invites/redeemCommunityInvite.js";
 import { isInviteUnavailable } from "../inviteEligibility.js";
 import { inviteCreateDeviceRateLimitPreHandler } from "../middleware/inviteCreateRateLimit.js";
 import {
@@ -273,6 +277,117 @@ export async function registerInviteRoutes(app: FastifyInstance): Promise<void> 
       } catch (err) {
         request.log.error({ err }, "invite resolve failed");
         void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite lookup unavailable"));
+      }
+    },
+  );
+
+  app.post(
+    "/v1/invites/redeem",
+    { config: { rateLimit: invitePublicReadRateLimit() } },
+    async (request, reply) => {
+      let principal;
+      try {
+        principal = await requireDevicePrincipal(request);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+          return;
+        }
+        throw err;
+      }
+
+      const raw = request.body;
+      if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "Request body must be a JSON object"));
+        return;
+      }
+      const codeRaw = (raw as { code?: unknown }).code;
+      if (typeof codeRaw !== "string" || !codeRaw.trim()) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "code is required"));
+        return;
+      }
+      const code = codeRaw.trim();
+
+      const pool = getPool();
+      const playerRow = await pool.query<{ is_under_13: boolean }>(
+        `SELECT is_under_13 FROM player_profiles WHERE id = $1::uuid`,
+        [principal.playerProfileId],
+      );
+      const isUnder13 = playerRow.rows[0]?.is_under_13 === true;
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const invite = await loadInviteForRedeem(client, code);
+        if (!invite) {
+          await client.query("ROLLBACK");
+          void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
+          return;
+        }
+        if (invite.purpose !== "community") {
+          await client.query("ROLLBACK");
+          void reply
+            .status(400)
+            .send(
+              errorBody(
+                ApiErrorCode.validation,
+                "This code must be redeemed through onboarding claim for household invites",
+              ),
+            );
+          return;
+        }
+        const result = await redeemCommunityInvite(
+          client,
+          invite,
+          principal.playerProfileId,
+          principal.householdId,
+          isUnder13,
+        );
+        if ("error" in result) {
+          await client.query("ROLLBACK");
+          if (result.error === "not_found") {
+            void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
+            return;
+          }
+          if (result.error === "consent_required") {
+            void reply
+              .status(403)
+              .send(
+                errorBody(
+                  ApiErrorCode.parentConsentRequired,
+                  "Verifiable parental consent is required before joining this group",
+                ),
+              );
+            return;
+          }
+          void reply.status(410).send(errorBody(ApiErrorCode.inviteExpired, "This invite link has expired."));
+          return;
+        }
+        await client.query("COMMIT");
+        if (result.status === "pending_parent_approval") {
+          void reply.status(202).send({
+            status: "pending_parent_approval",
+            approval_request_id: result.approvalRequestId,
+          });
+          return;
+        }
+        if (result.status === "already_member") {
+          void reply.status(200).send({
+            community_id: result.communityId,
+            status: "member",
+          });
+          return;
+        }
+        void reply.status(200).send({
+          community_id: result.communityId,
+          status: "member",
+        });
+      } catch (err) {
+        await client.query("ROLLBACK");
+        request.log.error({ err }, "invite redeem failed");
+        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite redeem unavailable"));
+      } finally {
+        client.release();
       }
     },
   );

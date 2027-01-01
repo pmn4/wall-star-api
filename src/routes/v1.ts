@@ -42,7 +42,6 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
       );
     },
   );
-  registerStub(app, "POST", "/v1/parent/approvals/:requestId/deny");
 
   // §4.6 — communities (registerCommunityRoutes), feed (registerFeedRoutes), badges
   registerStub(app, "GET", "/v1/badges");

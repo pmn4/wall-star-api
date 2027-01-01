@@ -89,6 +89,20 @@ Server maps `game_id` string to Postgres `games.client_game_id` or `slug` (seed:
 - Leader `leaderboard_display_name` matches the leaderboard route: served from `source = generated` allowlist rows when present, otherwise a stable ephemeral allowlist alias (reads never mutate stored rows). Never the onboarding claim name or legacy `display_name` values.
 - `participant_count` / `current_leader` use the same eligibility as `GET /v1/games/:gameId/leaderboard`: published sets, household `leaderboard_opt_in`, player `show_on_leaderboard`.
 
+## Private groups
+
+Device `wst_` for challenge flows; parent `wsp_` for team coach flows. Full contract: `docs/notes/groups.md`.
+
+| Route | Auth | Notes |
+|-------|------|--------|
+| `POST /v1/communities` | `wst_` or `wsp_` | Challenge vs team `kind`; under-13 create → `202` + `approval_request_id` |
+| `GET /v1/communities?mine=true` | `wst_` | `{ communities[], requests[] }` for private groups + approvals |
+| `POST /v1/communities/:id/invites` | `wst_` owner / `wsp_` coach | `{ invite: { id, code, url, expires_at, max_uses } }` |
+| `POST /v1/invites/redeem` | `wst_` | Community codes only; under-13 → `202` |
+| `GET /v1/approval-requests/:id` | `wst_` | Own requests only |
+
+New error codes: `adult_signal_required` (403), `owner_must_transfer_or_delete` (409).
+
 ## Onboarding (MVP, not wired to UI yet)
 
 - **HTTP:** `POST /v1/onboarding/claim`
