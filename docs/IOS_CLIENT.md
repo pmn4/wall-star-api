@@ -182,6 +182,81 @@ Lists communities where members would see the parent-set name (active membership
 
 `GET /v1/communities` and `GET /v1/communities/:communityId` accept an **optional** device `Authorization` header. Without it, responses use aliases only. With a valid `wst_` token, names may show the parent-set label **only** for communities the viewer belongs to (same rules as above). Public game leaderboard, feed, bootstrap, and invite resolve **never** include the parent-set string.
 
+## Private routines (device token)
+
+Private routines are never in bootstrap; list them with `GET /v1/routines` when authenticated. Full spec: `docs/notes/routines.md`.
+
+### `POST /v1/routines`
+
+**Headers:** `Authorization: Bearer wst_…`
+
+**Body:**
+
+```json
+{
+  "name": "Pre-game",
+  "sets": [
+    {
+      "hand": "right",
+      "style": "standard",
+      "goal": { "type": "for_time", "reps": 20 }
+    }
+  ]
+}
+```
+
+`style` is optional (defaults to `standard`). `goal.type` is `for_time` | `max_reps` | `streak` with the fields documented in `docs/notes/routines.md`.
+
+**Response 201:** `{ "routine": { "id", "name", "owner": "me", "sets": [{ "id", "position", "hand", "style", "goal" }] } }`
+
+### `GET /v1/routines` / `GET /v1/routines/:id`
+
+Optional `wst_` on list. System entries use `owner: "system"` and `phases[]` (bootstrap shape). Own entries use `owner: "me"` and `sets[]`. Another player’s private id returns **404**.
+
+### `PUT /v1/routines/:id` / `DELETE /v1/routines/:id`
+
+Owner only; others **404**. `PUT` replaces `name` and `sets` (old set rows are retired, not deleted, so history/bests remain).
+
+### `POST /v1/routines/:id/runs`
+
+**Body:**
+
+```json
+{
+  "client_run_id": "<uuid>",
+  "started_at": "<iso8601>",
+  "completed_at": "<iso8601>",
+  "results": [
+    { "routine_set_id": "<uuid>", "elapsed_ms": 12000, "completed": true }
+  ]
+}
+```
+
+Metric fields depend on each set’s `goal.type` (`elapsed_ms`, `reps`, or `longest_streak`). Replay with the same `client_run_id` → **200** with `idempotent: true` (same `run_id`).
+
+**Response 201:** `{ "run_id", "new_bests": [...], "idempotent": false }`
+
+### `GET /v1/routines/:id/bests`
+
+Own private routines only (**404** for others). **200:**
+
+```json
+{
+  "routine_best": { "total_elapsed_ms", "run_id", "achieved_at" },
+  "set_bests": [
+    {
+      "routine_set_id": "<uuid>",
+      "goal_type": "for_time",
+      "best": { "elapsed_ms": 12000 },
+      "run_id": "<uuid>",
+      "achieved_at": "<iso8601>"
+    }
+  ]
+}
+```
+
+Either `routine_best` or individual `set_bests[].best` may be `null` when no qualifying runs exist.
+
 ## Seed parity
 
 | Code | API behavior |

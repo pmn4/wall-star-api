@@ -14,9 +14,7 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
   registerStub(app, "GET", "/v1/sessions/:sessionId");
   registerStub(app, "GET", "/v1/sets/:setId");
 
-  // §4.3 — routines
-  registerStub(app, "GET", "/v1/routines");
-  registerStub(app, "GET", "/v1/routines/:routineId");
+  // §4.3 — routines (registerRoutineRoutes in app.ts)
 
   // §4.4 — invites list/create in registerInviteRoutes; onboarding below
 

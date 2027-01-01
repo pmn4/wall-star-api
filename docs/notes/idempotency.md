@@ -20,6 +20,7 @@ These routes implement their own idempotency or proof semantics:
 | Route | Mechanism |
 |-------|-----------|
 | `POST /v1/sets` | `client_set_id` uniqueness (iOS sends `Idempotency-Key` equal to `client_set_id`; the header is ignored for replay) |
+| `POST /v1/routines/:routineId/runs` | `client_run_id` uniqueness per `player_profile_id` (header not used) |
 | `POST /v1/onboarding/claim` | Device install lock + bearer / `claim_secret` replay proof |
 | `POST /v1/parent/approvals/:requestId/approve` | Approval row state machine |
 | `POST /v1/invites` / `POST /v1/invites/:id/retry` | Not allowlisted; responses can include invite codes |
