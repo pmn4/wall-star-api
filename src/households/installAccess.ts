@@ -1,12 +1,27 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+
+type DbQueryable = Pick<Pool, "query">;
+
+/** Serialize with concurrent claim revoke / claim on the same install. */
+export async function lockDeviceInstallClaimsForShare(
+  client: PoolClient,
+  deviceUuid: string,
+): Promise<void> {
+  await client.query(
+    `SELECT device_install_id FROM device_install_claims
+     WHERE device_install_id = $1::uuid
+     FOR SHARE`,
+    [deviceUuid],
+  );
+}
 
 /** Install is tied to a household via claim row or any active credential on that install. */
 export async function deviceInstallBelongsToHousehold(
-  pool: Pool,
+  db: DbQueryable,
   deviceUuid: string,
   householdId: string,
 ): Promise<boolean> {
-  const res = await pool.query<{ ok: number }>(
+  const res = await db.query<{ ok: number }>(
     `SELECT 1 AS ok
      WHERE EXISTS (
        SELECT 1 FROM device_install_claims
@@ -24,10 +39,10 @@ export async function deviceInstallBelongsToHousehold(
 }
 
 export async function loadCredentialBoundInstall(
-  pool: Pool,
+  db: DbQueryable,
   credentialId: string,
 ): Promise<string | null> {
-  const res = await pool.query<{ device_install_id: string | null }>(
+  const res = await db.query<{ device_install_id: string | null }>(
     `SELECT device_install_id::text FROM device_credentials WHERE id = $1::uuid LIMIT 1`,
     [credentialId],
   );
