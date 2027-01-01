@@ -48,7 +48,8 @@ describe("games mode migration roundtrip", () => {
         await pool.end();
       }
 
-      runMigrations(url, "down 1");
+      // Down player routines (900), then games mode (800).
+      runMigrations(url, "down 2");
       const verifyPool = new pg.Pool({ connectionString: url });
       try {
         const cols = await verifyPool.query<{ column_name: string }>(

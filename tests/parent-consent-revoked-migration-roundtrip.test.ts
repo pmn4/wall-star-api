@@ -47,8 +47,8 @@ describe("parent consent revoked migration roundtrip", () => {
         await pool.end();
       }
 
-      // Roll back 800 games mode, 790 private group name, then 780 revoked state.
-      runMigrations(url, "down 3");
+      // Roll back 900 routines, 800 games mode, 790 private group, then 780 revoked state.
+      runMigrations(url, "down 4");
 
        const poolAfter = new pg.Pool({ connectionString: url });
       try {
@@ -64,7 +64,7 @@ describe("parent consent revoked migration roundtrip", () => {
         await poolAfter.end();
       }
 
-      runMigrations(url, "up 3");
+      runMigrations(url, "up 4");
     });
   }, 120_000);
 });
