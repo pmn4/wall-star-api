@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
+import { mintDeviceToken } from "../src/auth/deviceToken.js";
 import { getPool } from "../src/db.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
@@ -439,6 +440,54 @@ describe("multi-player device household routes (integration)", () => {
     expect(res.statusCode).toBe(403);
   });
 
+  it("rejects parent wsp_ token mint when install is not in the parent household", async () => {
+    if (skip) {
+      return;
+    }
+    const victimInstall = randomUUID();
+    const victim = await claimOnInstall(VICTIM_SECRET_NAME, "teen", victimInstall);
+    const victimBody = victim.json() as { device_token: string; player_profile_id: string };
+
+    const attackerInstall = randomUUID();
+    const attacker = await claimOnInstall(THEO_NAME, "teen", attackerInstall);
+    const attackerBody = attacker.json() as {
+      device_token: string;
+      player_profile_id: string;
+      household_id: string;
+    };
+    const { parentToken } = await insertParentWithWspToken(pool, attackerBody.household_id);
+
+    const blocked = await app.inject({
+      method: "POST",
+      url: `/v1/households/me/players/${attackerBody.player_profile_id}/token`,
+      headers: { authorization: `Bearer ${parentToken}` },
+      payload: { device_install_id: victimInstall },
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect((blocked.json() as { code: string }).code).toBe("forbidden");
+
+    const victimSet = await postSet(victimBody.device_token, victimBody.player_profile_id, 3);
+    expect(victimSet.statusCode).toBe(201);
+  });
+
+  it("rejects token mint when device_install_id was never claimed", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const teen = await claimOnInstall(THEO_NAME, "teen", installId);
+    const body = teen.json() as { player_profile_id: string; device_token: string };
+    const neverClaimedInstall = randomUUID();
+
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/households/me/players/${body.player_profile_id}/token`,
+      headers: { authorization: `Bearer ${body.device_token}` },
+      payload: { device_install_id: neverClaimedInstall },
+    });
+    expect(res.statusCode).toBe(403);
+  });
+
   it("returns 409 household_player_limit when cap exceeded", async () => {
     if (skip) {
       return;
@@ -646,6 +695,54 @@ describe("multi-player device household routes (integration)", () => {
     expect(JSON.stringify(replay.json())).not.toContain(VICTIM_SECRET_NAME);
 
     const victimSet = await postSet(victimBody.device_token, victimBody.player_profile_id, 9);
+    expect(victimSet.statusCode).toBe(201);
+  });
+
+  it("claim replay rejects foreign-household planted credential without leaking victim identity", async () => {
+    if (skip) {
+      return;
+    }
+    const victimInstall = randomUUID();
+    const victim = await claimOnInstall(VICTIM_SECRET_NAME, "teen", victimInstall);
+    const victimBody = victim.json() as {
+      device_token: string;
+      player_profile_id: string;
+      household_id: string;
+    };
+
+    const attackerInstall = randomUUID();
+    const attacker = await claimOnInstall(THEO_NAME, "teen", attackerInstall);
+    const attackerBody = attacker.json() as {
+      device_token: string;
+      player_profile_id: string;
+      household_id: string;
+    };
+
+    const planted = mintDeviceToken();
+    await pool.query(
+      `INSERT INTO device_credentials (household_id, player_profile_id, token_hash, device_install_id)
+       VALUES ($1::uuid, $2::uuid, $3, $4::uuid)`,
+      [attackerBody.household_id, attackerBody.player_profile_id, planted.tokenHash, victimInstall],
+    );
+
+    const replay = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      headers: { authorization: `Bearer ${attackerBody.device_token}` },
+      payload: {
+        display_name: "AttackerReplay",
+        age_band: "teen",
+        device_install_id: victimInstall,
+      },
+    });
+    expect(replay.statusCode).toBe(409);
+    const replayBody = replay.json() as Record<string, unknown>;
+    expectAlreadyClaimedBody(replayBody);
+    const replayJson = JSON.stringify(replayBody);
+    expect(replayJson).not.toContain(VICTIM_SECRET_NAME);
+    expect(replayJson).not.toContain(victimBody.household_id);
+
+    const victimSet = await postSet(victimBody.device_token, victimBody.player_profile_id, 12);
     expect(victimSet.statusCode).toBe(201);
   });
 

@@ -17,6 +17,7 @@ import {
 import {
   deviceInstallBelongsToHousehold,
   loadCredentialBoundInstall,
+  lockDeviceInstallClaimsForShare,
 } from "../households/installAccess.js";
 import { loadPickerAliasesForPlayers } from "../households/playerAlias.js";
 import { householdPlayerLimitMax } from "../households/playerLimit.js";
@@ -63,18 +64,18 @@ function pickerStatus(isUnder13: boolean, onboardingApprovalStatus: string | nul
 }
 
 async function ensureAddPlayerDeviceInstallAllowed(
+  db: Parameters<typeof loadCredentialBoundInstall>[0],
   principal: Awaited<ReturnType<typeof requireHouseholdPrincipal>>,
   deviceUuid: string,
 ): Promise<void> {
-  const pool = getPool();
   if (principal.kind === "device") {
-    const boundInstall = await loadCredentialBoundInstall(pool, principal.credentialId);
+    const boundInstall = await loadCredentialBoundInstall(db, principal.credentialId);
     if (!boundInstall || boundInstall !== deviceUuid) {
       throw new ApiError(ApiErrorCode.forbidden, "Device install mismatch", 403);
     }
     return;
   }
-  const owned = await deviceInstallBelongsToHousehold(pool, deviceUuid, principal.householdId);
+  const owned = await deviceInstallBelongsToHousehold(db, deviceUuid, principal.householdId);
   if (!owned) {
     throw new ApiError(ApiErrorCode.forbidden, "Device install not in household", 403);
   }
@@ -273,22 +274,14 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
     }
     const { displayName, ageBandResponse, ageSource, isUnder13, deviceUuid } = parsed;
 
-    try {
-      await ensureAddPlayerDeviceInstallAllowed(principal, deviceUuid);
-    } catch (err) {
-      if (err instanceof ApiError) {
-        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
-        return;
-      }
-      throw err;
-    }
-
     const householdId = principal.householdId;
     const pool = getPool();
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1::text))`, [householdId]);
+      await lockDeviceInstallClaimsForShare(client, deviceUuid);
+      await ensureAddPlayerDeviceInstallAllowed(client, principal, deviceUuid);
 
       const countRow = await client.query<{ count: string }>(
         `SELECT COUNT(*)::text AS count FROM player_profiles WHERE household_id = $1::uuid`,
@@ -368,8 +361,12 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
         status: responseStatus,
         ...(approvalRequestId ? { approval_request_id: approvalRequestId } : {}),
       });
-    } catch {
+    } catch (err) {
       await client.query("ROLLBACK");
+      if (err instanceof ApiError) {
+        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        return;
+      }
       void reply.status(503).send(errorBody(ApiErrorCode.internal, "Could not create player"));
     } finally {
       client.release();
@@ -422,18 +419,6 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
 
       const pool = getPool();
 
-      if (principal.kind === "device") {
-        const cred = await pool.query<{ device_install_id: string | null }>(
-          `SELECT device_install_id::text FROM device_credentials WHERE id = $1::uuid LIMIT 1`,
-          [principal.credentialId],
-        );
-        const boundInstall = cred.rows[0]?.device_install_id;
-        if (!boundInstall || boundInstall !== deviceUuid) {
-          void reply.status(403).send(errorBody(ApiErrorCode.forbidden, "Device install mismatch"));
-          return;
-        }
-      }
-
       const player = await pool.query<{ household_id: string }>(
         `SELECT household_id::text FROM player_profiles WHERE id = $1::uuid LIMIT 1`,
         [playerProfileId],
@@ -447,6 +432,8 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        await lockDeviceInstallClaimsForShare(client, deviceUuid);
+        await ensureAddPlayerDeviceInstallAllowed(client, principal, deviceUuid);
         const deviceToken = await rotatePlayerDeviceCredential(
           client,
           principal.householdId,
@@ -455,8 +442,12 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
         );
         await client.query("COMMIT");
         void reply.status(201).send({ device_token: deviceToken });
-      } catch {
+      } catch (err) {
         await client.query("ROLLBACK");
+        if (err instanceof ApiError) {
+          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+          return;
+        }
         void reply.status(503).send(errorBody(ApiErrorCode.internal, "Could not mint device token"));
       } finally {
         client.release();
