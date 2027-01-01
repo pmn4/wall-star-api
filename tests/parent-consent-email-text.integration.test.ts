@@ -41,7 +41,20 @@ import { requireIntegrationDatabase } from "./integrationDb.js";
 import { insertParentWithWspToken } from "./parentTestFixtures.js";
 
 const SEED_GAME = "game-team-wed";
+const WOLVES_SLUG = "wolves";
 const WOLVES_COMMUNITY_ID = "a1111111-1111-4111-8111-111111111111";
+
+async function joinWolvesCommunity(
+  targetApp: Awaited<ReturnType<typeof buildApp>>,
+  deviceToken: string,
+): Promise<void> {
+  const res = await targetApp.inject({
+    method: "POST",
+    url: `/v1/communities/${WOLVES_SLUG}/join`,
+    headers: { authorization: `Bearer ${deviceToken}` },
+  });
+  expect(res.statusCode).toBe(200);
+}
 
 type ConsentEnvSnapshot = {
   flags: ConsentFlagSnapshot;
@@ -379,6 +392,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
       assertExactObjectKeys(game.current_leader, UNDER13_BOOTSTRAP_LEADER_KEYS);
     }
 
+    await joinWolvesCommunity(app, kid.device_token);
     const inviteRes = await app.inject({
       method: "POST",
       url: "/v1/invites",
@@ -551,6 +565,7 @@ describe("parent email-plus / text-plus consent (integration)", () => {
     expect(kidRow).toBeDefined();
     const publicAlias = String(kidRow!.leaderboard_display_name);
 
+    await joinWolvesCommunity(app, kid.device_token);
     const inviteRes = await app.inject({
       method: "POST",
       url: "/v1/invites",

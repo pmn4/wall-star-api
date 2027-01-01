@@ -1,11 +1,13 @@
 import type { FastifyInstance } from "fastify";
 
+import { canPublishForPlayer } from "../../internal/privacy/canPublishForPlayer.js";
 import { parseUuid, requireDevicePrincipal } from "../auth/deviceToken.js";
+import { isActiveCommunityMember } from "../communities/activeMembership.js";
 import { ensureLeaderboardAlias } from "../games/leaderboardAlias.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
-import { insertInvite } from "../invites/createInvite.js";
+import { insertInvite, resolveInviteTargetCommunityId } from "../invites/createInvite.js";
 import {
   inviteStatusForRow,
   listHouseholdInvites,
@@ -166,6 +168,47 @@ export async function registerInviteRoutes(app: FastifyInstance): Promise<void> 
       }
 
       const pool = getPool();
+      if (!(await canPublishForPlayer(pool, principal.playerProfileId))) {
+        void reply
+          .status(403)
+          .send(
+            errorBody(
+              ApiErrorCode.parentConsentRequired,
+              "Verifiable parental consent is required before creating invites",
+            ),
+          );
+        return;
+      }
+
+      const scopeClient = await pool.connect();
+      let targetCommunityId: string | null;
+      try {
+        const scope = await resolveInviteTargetCommunityId(scopeClient, gameId, communityId);
+        if ("error" in scope) {
+          if (scope.error === "unknown_game") {
+            void reply.status(400).send(errorBody(ApiErrorCode.validation, "Unknown or unpublished game_id"));
+            return;
+          }
+          void reply
+            .status(400)
+            .send(errorBody(ApiErrorCode.validation, "community_id is not linked to game_id"));
+          return;
+        }
+        targetCommunityId = scope.communityId;
+      } finally {
+        scopeClient.release();
+      }
+
+      if (
+        targetCommunityId &&
+        !(await isActiveCommunityMember(pool, targetCommunityId, principal.playerProfileId))
+      ) {
+        void reply
+          .status(403)
+          .send(errorBody(ApiErrorCode.forbidden, "You must be a member of this community to create invites"));
+        return;
+      }
+
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
