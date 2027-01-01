@@ -13,8 +13,13 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/sessions/:sessionId` | Stub |
 | POST | `/v1/sets` | **Implemented** — device token auth; idempotent on `client_set_id`; `new_badges`, `personal_best`, `streak`, `publish_status` (see `docs/notes/set-upload-stats.md`) |
 | GET | `/v1/sets/:setId` | Stub |
-| GET | `/v1/routines` | Stub |
-| GET | `/v1/routines/:routineId` | Stub |
+| GET | `/v1/routines` | **Implemented** — system catalog + optional `wst_` merges caller’s private routines |
+| GET | `/v1/routines/:routineId` | **Implemented** — system or own private routine; others **404** |
+| POST | `/v1/routines` | **Implemented** — `wst_` create private routine (`name`, `sets[]`) |
+| PUT | `/v1/routines/:routineId` | **Implemented** — `wst_` replace own routine (soft-retires old sets) |
+| DELETE | `/v1/routines/:routineId` | **Implemented** — `wst_` delete own routine (**204**) |
+| POST | `/v1/routines/:routineId/runs` | **Implemented** — `wst_` record run (`client_run_id` idempotency); see `docs/notes/routines.md` |
+| GET | `/v1/routines/:routineId/bests` | **Implemented** — `wst_` personal bests for own private routine |
 | GET | `/v1/invites` | **Implemented** — device token; household invites |
 | POST | `/v1/invites` | **Implemented** — device token; server-generated code |
 | GET | `/v1/invites/resolve/:code` | **Implemented** — public invite lookup |
@@ -43,7 +48,7 @@ OpenAPI UI: `GET /docs` when the server is running.
 ## Headers
 
 - `Idempotency-Key` — opt-in response cache on allowlisted mutating routes only (`config.headerIdempotency`; see `docs/notes/idempotency.md`). Invite routes are not allowlisted.
-- `Authorization` — `POST /v1/sets`, squad join/leave, `GET|POST /v1/invites`, and `GET /v1/players/:playerId/badges` expect `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
+- `Authorization` — `POST /v1/sets`, private routines (`POST|PUT|DELETE /v1/routines`, runs, bests), squad join/leave, `GET|POST /v1/invites`, and `GET /v1/players/:playerId/badges` expect `Bearer <device_token>` from claim; parent routes expect `Bearer parent:<uuid>` until real auth ships.
 
 ## Errors
 
