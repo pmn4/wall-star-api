@@ -6,6 +6,12 @@ import {
   loadCommunityPublicView,
 } from "../communities/communityVisibility.js";
 import { canPublishForPlayer } from "../../internal/privacy/canPublishForPlayer.js";
+import {
+  loadCommunityAccessRow,
+  loadActiveMembershipRole,
+  viewerMaySeeCommunity,
+} from "../communities/communityAccess.js";
+import { loadMineCommunities, loadMineGroupApprovalRequests } from "../communities/mineCommunities.js";
 import { resolveCommunityRef } from "../communities/resolveCommunity.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
@@ -29,7 +35,21 @@ async function sendCommunityList(
 export async function registerCommunityRoutes(app: FastifyInstance): Promise<void> {
   app.get("/v1/communities", { config: { rateLimit: publicReadRateLimit() } }, async (request, reply) => {
     try {
+      const mineQuery = (request.query as { mine?: string }).mine;
       const viewer = await resolveOptionalDevicePrincipal(request);
+      if (mineQuery === "true" || mineQuery === "1") {
+        if (!viewer) {
+          void reply.status(401).send(errorBody(ApiErrorCode.unauthorized, "Device token required"));
+          return;
+        }
+        const pool = getPool();
+        const [communities, requests] = await Promise.all([
+          loadMineCommunities(pool, viewer.playerProfileId),
+          loadMineGroupApprovalRequests(pool, viewer.playerProfileId),
+        ]);
+        void reply.send({ communities, requests });
+        return;
+      }
       await sendCommunityList(reply, viewer?.playerProfileId ?? null);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -53,6 +73,14 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
         }
         const viewer = await resolveOptionalDevicePrincipal(request);
         const pool = getPool();
+        const access = await loadCommunityAccessRow(pool, resolved.id);
+        if (
+          access &&
+          !(await viewerMaySeeCommunity(pool, access, viewer?.playerProfileId ?? null))
+        ) {
+          void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+          return;
+        }
         const { visible_member_count, current_leader, members } = await loadCommunityPublicView(
           pool,
           resolved.id,
@@ -102,6 +130,13 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
 
       try {
         const pool = getPool();
+        const access = await loadCommunityAccessRow(pool, resolved.id);
+        if (access?.visibility === "private") {
+          void reply
+            .status(403)
+            .send(errorBody(ApiErrorCode.forbidden, "Private groups are invite-only"));
+          return;
+        }
         if (!(await canPublishForPlayer(pool, principal.playerProfileId))) {
           void reply
             .status(403)
@@ -160,6 +195,18 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
 
       try {
         const pool = getPool();
+        const role = await loadActiveMembershipRole(pool, resolved.id, principal.playerProfileId);
+        if (role === "owner") {
+          void reply
+            .status(409)
+            .send(
+              errorBody(
+                ApiErrorCode.ownerMustTransferOrDelete,
+                "Group owners must transfer ownership or delete the group before leaving",
+              ),
+            );
+          return;
+        }
         const left = await pool.query(
           `UPDATE community_memberships
            SET left_at = now()

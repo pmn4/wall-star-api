@@ -8,6 +8,7 @@ import { registerPublicRateLimitPlugin } from "./middleware/publicRateLimit.js";
 import { registerBadgeRoutes } from "./routes/badges.js";
 import { registerBootstrapRoutes } from "./routes/bootstrap.js";
 import { registerCommunityRoutes } from "./routes/communities.js";
+import { registerCommunityGroupRoutes } from "./routes/communityGroups.js";
 import { registerHouseholdRoutes } from "./routes/households.js";
 import { registerGameRoutes } from "./routes/games.js";
 import { registerHealthRoutes } from "./routes/health.js";
@@ -66,6 +67,7 @@ export async function buildApp() {
   await registerSetRoutes(app);
   await registerBadgeRoutes(app);
   await registerCommunityRoutes(app);
+  await registerCommunityGroupRoutes(app);
   await registerOnboardingRoutes(app);
   await registerHouseholdRoutes(app);
   await registerParentRoutes(app);

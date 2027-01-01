@@ -46,14 +46,18 @@ export async function resolveInviteCreateTarget(
   }
 
   if (communityIdInput) {
-    const linked = await client.query<{ ok: string }>(
-      `SELECT 1::text AS ok FROM community_games
-       WHERE community_id = $1::uuid AND game_id = $2::uuid
+    const linked = await client.query<{ visibility: string }>(
+      `SELECT c.visibility FROM community_games cg
+       INNER JOIN communities c ON c.id = cg.community_id
+       WHERE cg.community_id = $1::uuid AND cg.game_id = $2::uuid
        LIMIT 1`,
       [communityIdInput, game.id],
     );
     if (!linked.rowCount) {
       return { error: "community_game_mismatch" };
+    }
+    if (linked.rows[0]?.visibility === "private") {
+      return { error: "forbidden" };
     }
     if (!(await isActiveCommunityMember(client, communityIdInput, playerProfileId))) {
       return { error: "forbidden" };
@@ -64,6 +68,7 @@ export async function resolveInviteCreateTarget(
   const memberPick = await client.query<{ community_id: string }>(
     `SELECT cg.community_id::text
      FROM community_games cg
+     INNER JOIN communities c ON c.id = cg.community_id AND c.visibility = 'public'
      INNER JOIN community_memberships cm
        ON cm.community_id = cg.community_id
        AND cm.player_profile_id = $2::uuid
@@ -77,11 +82,14 @@ export async function resolveInviteCreateTarget(
     return { communityId: memberPick.rows[0].community_id, gameId: game.id };
   }
 
-  const anyLink = await client.query(
-    `SELECT 1 FROM community_games WHERE game_id = $1::uuid LIMIT 1`,
+  const publicLink = await client.query(
+    `SELECT 1 FROM community_games cg
+     INNER JOIN communities c ON c.id = cg.community_id AND c.visibility = 'public'
+     WHERE cg.game_id = $1::uuid
+     LIMIT 1`,
     [game.id],
   );
-  if ((anyLink.rowCount ?? 0) > 0) {
+  if ((publicLink.rowCount ?? 0) > 0) {
     return { error: "forbidden" };
   }
 

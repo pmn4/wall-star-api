@@ -77,6 +77,11 @@ export const config = {
     cookieName: "wallstar_admin_session",
     sessionTtlSeconds: Number(process.env.ADMIN_SESSION_TTL_SECONDS ?? "86400"),
   },
+  invites: {
+    /** Base URL for community invite deep links (no trailing slash). */
+    communityInviteUrlBase:
+      process.env.COMMUNITY_INVITE_URL_BASE?.trim() || "https://wallstar.app/invite",
+  },
   deploy: {
     gitSha:
       process.env.HEROKU_SLUG_COMMIT?.trim() ||

@@ -139,6 +139,7 @@ export async function listHouseholdInvites(db: Db, householdId: string): Promise
      FROM invites i
      ${INVITE_GAME_JOIN}
      WHERE i.household_id = $1::uuid
+       AND i.purpose = 'household'
      ORDER BY i.created_at DESC, i.id DESC`,
     [householdId],
   );

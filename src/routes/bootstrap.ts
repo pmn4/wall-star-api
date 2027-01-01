@@ -17,7 +17,7 @@ export async function registerBootstrapRoutes(app: FastifyInstance): Promise<voi
            FROM taunt_catalog ORDER BY id`,
         ),
         pool.query(`SELECT id, title, description, icon_key FROM badges ORDER BY id`),
-        pool.query(`SELECT id, slug, name FROM communities ORDER BY name`),
+        pool.query(`SELECT id, slug, name FROM communities WHERE visibility = 'public' ORDER BY name`),
       ]);
 
       void reply.send({

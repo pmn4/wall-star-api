@@ -48,7 +48,8 @@ describe("games mode migration roundtrip", () => {
         await pool.end();
       }
 
-      runMigrations(url, "down 1");
+      // Undo 810 private groups, then 800 games mode.
+      runMigrations(url, "down 2");
       const verifyPool = new pg.Pool({ connectionString: url });
       try {
         const cols = await verifyPool.query<{ column_name: string }>(
