@@ -3,7 +3,14 @@ import pg from "pg";
 import { describe, expect, it } from "vitest";
 
 import { requireIntegrationDatabase } from "./integrationDb.js";
-import { runMigrations, withIsolatedDatabase } from "./migrationTestDb.js";
+import {
+  migrateDownThroughTimestamp,
+  migrateUpThroughTimestamp,
+  runMigrations,
+  withIsolatedDatabase,
+} from "./migrationTestDb.js";
+
+const PLAYER_ROUTINES_MIGRATION_TS = 1735069000000;
 
 const baseUrl = process.env.DATABASE_URL ?? "";
 
@@ -27,7 +34,7 @@ describe("player private routines migration roundtrip", () => {
         await pool.end();
       }
 
-      runMigrations(url, "down 1");
+      migrateDownThroughTimestamp(url, PLAYER_ROUTINES_MIGRATION_TS);
       const verifyPool = new pg.Pool({ connectionString: url });
       try {
         const gone = await verifyPool.query<{ tablename: string }>(
@@ -45,7 +52,7 @@ describe("player private routines migration roundtrip", () => {
         await verifyPool.end();
       }
 
-      runMigrations(url, "up 1");
+      migrateUpThroughTimestamp(url, PLAYER_ROUTINES_MIGRATION_TS);
     });
   }, 120_000);
 });

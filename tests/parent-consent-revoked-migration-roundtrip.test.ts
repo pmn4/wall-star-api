@@ -7,7 +7,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { canPublishForPlayer } from "../internal/privacy/canPublishForPlayer.js";
 import { ConsentMethod } from "../internal/privacy/parentConsent.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
-import { runMigrations, withIsolatedDatabase } from "./migrationTestDb.js";
+import {
+  migrateDownThroughTimestamp,
+  runMigrations,
+  withIsolatedDatabase,
+} from "./migrationTestDb.js";
+
+const PARENT_CONSENT_REVOKED_MIGRATION_TS = 1735067800000;
 
 const baseUrl = process.env.DATABASE_URL ?? "";
 
@@ -47,8 +53,7 @@ describe("parent consent revoked migration roundtrip", () => {
         await pool.end();
       }
 
-      // Roll back 900 routines, 800 games mode, 790 private group, then 780 revoked state.
-      runMigrations(url, "down 4");
+      migrateDownThroughTimestamp(url, PARENT_CONSENT_REVOKED_MIGRATION_TS);
 
        const poolAfter = new pg.Pool({ connectionString: url });
       try {
@@ -64,7 +69,7 @@ describe("parent consent revoked migration roundtrip", () => {
         await poolAfter.end();
       }
 
-      runMigrations(url, "up 4");
+      runMigrations(url, "up");
     });
   }, 120_000);
 });

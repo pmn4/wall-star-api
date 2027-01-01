@@ -5,7 +5,13 @@ import pg from "pg";
 import { describe, expect, it } from "vitest";
 
 import { requireIntegrationDatabase } from "./integrationDb.js";
-import { runMigrations, withIsolatedDatabase } from "./migrationTestDb.js";
+import {
+  migrateDownThroughTimestamp,
+  runMigrations,
+  withIsolatedDatabase,
+} from "./migrationTestDb.js";
+
+const PRIVATE_GROUP_NAME_MIGRATION_TS = 1735067900000;
 
 const baseUrl = process.env.DATABASE_URL ?? "";
 
@@ -33,8 +39,7 @@ describe("player private group name migration roundtrip", () => {
         await pool.end();
       }
 
-      // Undo 900 player routines, 800 games mode, then 790 private group name.
-      runMigrations(url, "down 3");
+      migrateDownThroughTimestamp(url, PRIVATE_GROUP_NAME_MIGRATION_TS);
       const verifyPool = new pg.Pool({ connectionString: url });
       try {
         const cols = await verifyPool.query<{ column_name: string }>(

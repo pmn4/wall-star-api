@@ -3,7 +3,13 @@ import pg from "pg";
 import { describe, expect, it } from "vitest";
 
 import { requireIntegrationDatabase } from "./integrationDb.js";
-import { runMigrations, withIsolatedDatabase } from "./migrationTestDb.js";
+import {
+  migrateDownThroughTimestamp,
+  runMigrations,
+  withIsolatedDatabase,
+} from "./migrationTestDb.js";
+
+const GAMES_MODE_MIGRATION_TS = 1735068000000;
 
 const baseUrl = process.env.DATABASE_URL ?? "";
 
@@ -48,8 +54,7 @@ describe("games mode migration roundtrip", () => {
         await pool.end();
       }
 
-      // Down player routines (900), then games mode (800).
-      runMigrations(url, "down 2");
+      migrateDownThroughTimestamp(url, GAMES_MODE_MIGRATION_TS);
       const verifyPool = new pg.Pool({ connectionString: url });
       try {
         const cols = await verifyPool.query<{ column_name: string }>(
