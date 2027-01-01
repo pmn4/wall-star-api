@@ -121,7 +121,13 @@ export async function recordRoutineRun(
 ): Promise<RunRecordPayload> {
   const existing = await findExistingRun(pool, playerProfileId, body.clientRunId);
   if (existing) {
-    const new_bests: NewBestEntry[] = [];
+    const new_bests = await computeNewBestsForRun(
+      pool,
+      routineId,
+      playerProfileId,
+      existing.id,
+      null,
+    );
     return { run_id: existing.id, new_bests, idempotent: true };
   }
 
@@ -142,7 +148,14 @@ export async function recordRoutineRun(
     if (isPgUniqueViolation(err)) {
       const raced = await findExistingRun(pool, playerProfileId, body.clientRunId);
       if (raced) {
-        return { run_id: raced.id, new_bests: [], idempotent: true };
+        const new_bests = await computeNewBestsForRun(
+          pool,
+          routineId,
+          playerProfileId,
+          raced.id,
+          null,
+        );
+        return { run_id: raced.id, new_bests, idempotent: true };
       }
     }
     throw err;
