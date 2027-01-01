@@ -22,6 +22,7 @@ export const ApiErrorCode = {
   /** Community owner must transfer ownership or delete the group before leaving. */
   ownerMustTransferOrDelete: "owner_must_transfer_or_delete",
   alreadyClaimed: "already_claimed",
+  householdPlayerLimit: "household_player_limit",
   consentDeliveryUnavailable: "consent_delivery_unavailable",
   /** Pending consent code burned after too many failed confirm attempts. */
   consentConfirmExhausted: "consent_confirm_exhausted",
