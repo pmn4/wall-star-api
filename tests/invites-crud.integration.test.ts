@@ -16,8 +16,21 @@ import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.j
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const ROUTER_ADDRESS = "10.0.0.1";
+const WOLVES_SLUG = "wolves";
 const WOLVES_COMMUNITY_ID = "a1111111-1111-4111-8111-111111111111";
 const GAME_BEAT_THE_CLOCK_ID = "d4444444-4444-4444-8444-444444444444";
+
+async function joinWolvesCommunity(
+  targetApp: Awaited<ReturnType<typeof buildApp>>,
+  deviceToken: string,
+): Promise<void> {
+  const res = await targetApp.inject({
+    method: "POST",
+    url: `/v1/communities/${WOLVES_SLUG}/join`,
+    headers: { authorization: `Bearer ${deviceToken}` },
+  });
+  expect(res.statusCode).toBe(200);
+}
 
 async function countIdempotencyRowsForInviteRoutes(pool: ReturnType<typeof getPool>): Promise<number> {
   const res = await pool.query<{ count: string }>(
@@ -152,6 +165,7 @@ describe("invite list/create + privacy (integration)", () => {
     );
     try {
       armTestGeneratedAliasQueueForTests(inviter.player_profile_id, [collision, unique]);
+      await joinWolvesCommunity(app, inviter.device_token);
       const create = await app.inject({
         method: "POST",
         url: "/v1/invites",
@@ -170,6 +184,7 @@ describe("invite list/create + privacy (integration)", () => {
       return;
     }
     const claim = await teenClaim("Test Invite Lister");
+    await joinWolvesCommunity(app, claim.device_token);
     const create = await app.inject({
       method: "POST",
       url: "/v1/invites",
@@ -272,6 +287,7 @@ describe("invite list/create + privacy (integration)", () => {
       return;
     }
     const host = await teenClaim("Test Invite Host Max");
+    await joinWolvesCommunity(app, host.device_token);
     const created = await app.inject({
       method: "POST",
       url: "/v1/invites",
@@ -307,6 +323,7 @@ describe("invite list/create + privacy (integration)", () => {
     expect((exhausted.json() as { code: string }).code).toBe("invite_expired");
 
     const host2 = await teenClaim("Test Invite Host Almost");
+    await joinWolvesCommunity(app, host2.device_token);
     const created2 = await app.inject({
       method: "POST",
       url: "/v1/invites",
@@ -412,10 +429,9 @@ describe("invite list/create + privacy (integration)", () => {
       const result = await insertInvite(client, {
         householdId: host.household_id,
         createdByPlayerProfileId: host.player_profile_id,
-        gameIdRef: "game-team-wed",
-        communityId: WOLVES_COMMUNITY_ID,
         maxUses: 5,
         expiresAt: null,
+        resolvedTarget: { communityId: WOLVES_COMMUNITY_ID, gameId: GAME_BEAT_THE_CLOCK_ID },
       });
       await client.query("ROLLBACK");
       expect("error" in result).toBe(false);
@@ -435,6 +451,7 @@ describe("invite list/create + privacy (integration)", () => {
     const pool = getPool();
     const before = await countIdempotencyRowsForInviteRoutes(pool);
     const owner = await teenClaim("Test Idem Cache Rows");
+    await joinWolvesCommunity(app, owner.device_token);
     const idemKey = `idem-${randomUUID()}`;
     const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
     const create = await app.inject({
@@ -464,6 +481,7 @@ describe("invite list/create + privacy (integration)", () => {
       return;
     }
     const owner = await teenClaim("Test Idem Owner");
+    await joinWolvesCommunity(app, owner.device_token);
     const idemKey = `idem-${randomUUID()}`;
     const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
     const first = await app.inject({
@@ -487,6 +505,7 @@ describe("invite list/create + privacy (integration)", () => {
     expect(JSON.stringify(noAuth.json())).not.toContain(secretCode);
 
     const other = await teenClaim("Test Idem Other");
+    await joinWolvesCommunity(app, other.device_token);
     const otherRes = await app.inject({
       method: "POST",
       url: "/v1/invites",
@@ -504,6 +523,7 @@ describe("invite list/create + privacy (integration)", () => {
       return;
     }
     const owner = await teenClaim("Test Revoked Idem");
+    await joinWolvesCommunity(app, owner.device_token);
     const idemKey = `idem-${randomUUID()}`;
     const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
     const first = await app.inject({
@@ -571,6 +591,7 @@ describe("invite list/create + privacy (integration)", () => {
     try {
       resetInviteCreateDeviceRateLimitBucketsForTest();
       const claim = await teenClaim("Test Ip Rate");
+      await joinWolvesCommunity(app, claim.device_token);
       const auth = { authorization: `Bearer ${claim.device_token}` };
       const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
       const ip = "203.0.113.50";
@@ -613,6 +634,7 @@ describe("invite list/create + privacy (integration)", () => {
     try {
       resetInviteCreateDeviceRateLimitBucketsForTest();
       const claim = await teenClaim("Test Device Rate");
+      await joinWolvesCommunity(app, claim.device_token);
       const auth = { authorization: `Bearer ${claim.device_token}` };
       const payload = { game_id: "game-team-wed", community_id: WOLVES_COMMUNITY_ID };
       const ipA = "203.0.113.51";

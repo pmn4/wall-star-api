@@ -5,6 +5,7 @@ import {
   loadCommunityListCatalog,
   loadCommunityPublicView,
 } from "../communities/communityVisibility.js";
+import { canPublishForPlayer } from "../../internal/privacy/canPublishForPlayer.js";
 import { resolveCommunityRef } from "../communities/resolveCommunity.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
@@ -101,6 +102,17 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
 
       try {
         const pool = getPool();
+        if (!(await canPublishForPlayer(pool, principal.playerProfileId))) {
+          void reply
+            .status(403)
+            .send(
+              errorBody(
+                ApiErrorCode.parentConsentRequired,
+                "Verifiable parental consent is required before joining a community",
+              ),
+            );
+          return;
+        }
         const inserted = await pool.query<{ joined_at: Date }>(
           `INSERT INTO community_memberships (community_id, player_profile_id, role, left_at)
            VALUES ($1::uuid, $2::uuid, 'member', NULL)

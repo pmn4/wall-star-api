@@ -1,11 +1,12 @@
 import type { FastifyInstance } from "fastify";
 
+import { canPublishForPlayer } from "../../internal/privacy/canPublishForPlayer.js";
 import { parseUuid, requireDevicePrincipal } from "../auth/deviceToken.js";
 import { ensureLeaderboardAlias } from "../games/leaderboardAlias.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { getPool } from "../db.js";
 import { ApiError, ApiErrorCode, errorBody } from "../errors.js";
-import { insertInvite } from "../invites/createInvite.js";
+import { insertInvite, resolveInviteCreateTarget } from "../invites/createInvite.js";
 import {
   inviteStatusForRow,
   listHouseholdInvites,
@@ -166,6 +167,48 @@ export async function registerInviteRoutes(app: FastifyInstance): Promise<void> 
       }
 
       const pool = getPool();
+      if (!(await canPublishForPlayer(pool, principal.playerProfileId))) {
+        void reply
+          .status(403)
+          .send(
+            errorBody(
+              ApiErrorCode.parentConsentRequired,
+              "Verifiable parental consent is required before creating invites",
+            ),
+          );
+        return;
+      }
+
+      const scopeClient = await pool.connect();
+      let resolvedTarget;
+      try {
+        const scope = await resolveInviteCreateTarget(
+          scopeClient,
+          gameId,
+          communityId,
+          principal.playerProfileId,
+        );
+        if ("error" in scope) {
+          if (scope.error === "unknown_game") {
+            void reply.status(400).send(errorBody(ApiErrorCode.validation, "Unknown or unpublished game_id"));
+            return;
+          }
+          if (scope.error === "community_game_mismatch") {
+            void reply
+              .status(400)
+              .send(errorBody(ApiErrorCode.validation, "community_id is not linked to game_id"));
+            return;
+          }
+          void reply
+            .status(403)
+            .send(errorBody(ApiErrorCode.forbidden, "You must be a member of this community to create invites"));
+          return;
+        }
+        resolvedTarget = scope;
+      } finally {
+        scopeClient.release();
+      }
+
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
@@ -181,21 +224,12 @@ export async function registerInviteRoutes(app: FastifyInstance): Promise<void> 
         const result = await insertInvite(client, {
           householdId: principal.householdId,
           createdByPlayerProfileId: principal.playerProfileId,
-          gameIdRef: gameId,
-          communityId,
           maxUses,
           expiresAt,
+          resolvedTarget,
         });
         if ("error" in result) {
           await client.query("ROLLBACK");
-          if (result.error === "unknown_game") {
-            void reply.status(400).send(errorBody(ApiErrorCode.validation, "Unknown or unpublished game_id"));
-            return;
-          }
-          if (result.error === "community_game_mismatch") {
-            void reply.status(400).send(errorBody(ApiErrorCode.validation, "community_id is not linked to game_id"));
-            return;
-          }
           void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite create failed"));
           return;
         }
