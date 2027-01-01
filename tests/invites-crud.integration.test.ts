@@ -429,10 +429,9 @@ describe("invite list/create + privacy (integration)", () => {
       const result = await insertInvite(client, {
         householdId: host.household_id,
         createdByPlayerProfileId: host.player_profile_id,
-        gameIdRef: "game-team-wed",
-        communityId: WOLVES_COMMUNITY_ID,
         maxUses: 5,
         expiresAt: null,
+        resolvedTarget: { communityId: WOLVES_COMMUNITY_ID, gameId: GAME_BEAT_THE_CLOCK_ID },
       });
       await client.query("ROLLBACK");
       expect("error" in result).toBe(false);

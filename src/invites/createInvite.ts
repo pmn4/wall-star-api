@@ -1,62 +1,91 @@
 import type { PoolClient } from "pg";
 
+import { isActiveCommunityMember } from "../communities/activeMembership.js";
 import { resolveGameRef } from "../games/resolveGame.js";
 import { generateInviteCode } from "./generateInviteCode.js";
 import { loadInviteById } from "./inviteShared.js";
 
+export type InviteCreateResolvedTarget = {
+  communityId: string | null;
+  gameId: string;
+};
+
 export type CreateInviteInput = {
   householdId: string;
   createdByPlayerProfileId: string;
-  gameIdRef: string;
-  communityId: string | null;
   maxUses: number | null;
   expiresAt: Date | null;
+  /** Community and game ids from route-level resolution (must match membership checks). */
+  resolvedTarget: InviteCreateResolvedTarget;
 };
 
 export type InsertInviteResult =
   | { row: NonNullable<Awaited<ReturnType<typeof loadInviteById>>> }
-  | { error: "unknown_game" | "community_game_mismatch" | "insert_failed" | "code_collision" };
+  | { error: "insert_failed" | "code_collision" };
 
-export type ResolveInviteCommunityResult =
-  | { communityId: string | null; gameId: string }
-  | { error: "unknown_game" | "community_game_mismatch" };
+export type ResolveInviteCreateTargetResult =
+  | InviteCreateResolvedTarget
+  | { error: "unknown_game" | "community_game_mismatch" | "forbidden" };
 
 /**
- * Resolve which community (if any) an invite will target.
- * When `communityId` is omitted, the first linked community for the game is used;
- * when the game has no `community_games` rows, the invite is household-scoped (`null`).
+ * Resolve which community (if any) an invite will target for create.
+ * Explicit `communityId` must be linked to the game and the player must be an active member.
+ * When omitted, picks the first linked community (by id) where the player is an active member;
+ * if the game has links but the player belongs to none, returns `forbidden`.
+ * When the game has no `community_games` rows, the invite is household-scoped (`null`).
  */
-export async function resolveInviteTargetCommunityId(
+export async function resolveInviteCreateTarget(
   client: PoolClient,
   gameIdRef: string,
   communityIdInput: string | null,
-): Promise<ResolveInviteCommunityResult> {
+  playerProfileId: string,
+): Promise<ResolveInviteCreateTargetResult> {
   const game = await resolveGameRef(gameIdRef);
   if (!game?.published) {
     return { error: "unknown_game" };
   }
-  let communityId = communityIdInput;
-  if (!communityId) {
-    const pick = await client.query<{ community_id: string }>(
-      `SELECT community_id::text FROM community_games
-       WHERE game_id = $1::uuid
-       ORDER BY community_id
-       LIMIT 1`,
-      [game.id],
-    );
-    communityId = pick.rows[0]?.community_id ?? null;
-  } else {
+
+  if (communityIdInput) {
     const linked = await client.query<{ ok: string }>(
       `SELECT 1::text AS ok FROM community_games
        WHERE community_id = $1::uuid AND game_id = $2::uuid
        LIMIT 1`,
-      [communityId, game.id],
+      [communityIdInput, game.id],
     );
     if (!linked.rowCount) {
       return { error: "community_game_mismatch" };
     }
+    if (!(await isActiveCommunityMember(client, communityIdInput, playerProfileId))) {
+      return { error: "forbidden" };
+    }
+    return { communityId: communityIdInput, gameId: game.id };
   }
-  return { communityId, gameId: game.id };
+
+  const memberPick = await client.query<{ community_id: string }>(
+    `SELECT cg.community_id::text
+     FROM community_games cg
+     INNER JOIN community_memberships cm
+       ON cm.community_id = cg.community_id
+       AND cm.player_profile_id = $2::uuid
+       AND cm.left_at IS NULL
+     WHERE cg.game_id = $1::uuid
+     ORDER BY cg.community_id
+     LIMIT 1`,
+    [game.id, playerProfileId],
+  );
+  if (memberPick.rows[0]) {
+    return { communityId: memberPick.rows[0].community_id, gameId: game.id };
+  }
+
+  const anyLink = await client.query(
+    `SELECT 1 FROM community_games WHERE game_id = $1::uuid LIMIT 1`,
+    [game.id],
+  );
+  if ((anyLink.rowCount ?? 0) > 0) {
+    return { error: "forbidden" };
+  }
+
+  return { communityId: null, gameId: game.id };
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -64,11 +93,7 @@ function isUniqueViolation(err: unknown): boolean {
 }
 
 export async function insertInvite(client: PoolClient, input: CreateInviteInput): Promise<InsertInviteResult> {
-  const resolved = await resolveInviteTargetCommunityId(client, input.gameIdRef, input.communityId);
-  if ("error" in resolved) {
-    return { error: resolved.error };
-  }
-  const communityId = resolved.communityId;
+  const communityId = input.resolvedTarget.communityId;
 
   for (let attempt = 0; attempt < 12; attempt++) {
     const code = generateInviteCode();

@@ -19,6 +19,42 @@ const WOLVES_SLUG = "wolves";
 const WOLVES_COMMUNITY_ID = "a1111111-1111-4111-8111-111111111111";
 const SEED_GAME = "game-team-wed";
 
+type DualCommunityGameFixture = {
+  gameClientRef: string;
+  gameId: string;
+  communityAId: string;
+  communityBId: string;
+  slugA: string;
+  slugB: string;
+};
+
+async function createGameWithTwoLinkedCommunities(pool: Pool): Promise<DualCommunityGameFixture> {
+  const communityAId = "a0000100-0000-4000-8000-000000000001";
+  const communityBId = "b0000100-0000-4000-8000-000000000002";
+  const gameId = randomUUID();
+  const gameClientRef = `dual-squad-game-${gameId.slice(0, 8)}`;
+  const slugA = `dual-squad-a-${communityAId.slice(0, 8)}`;
+  const slugB = `dual-squad-b-${communityBId.slice(0, 8)}`;
+  await pool.query(
+    `INSERT INTO communities (id, slug, name) VALUES
+     ($1::uuid, $3, 'Dual A Squad'),
+     ($2::uuid, $4, 'Dual B Squad')
+     ON CONFLICT (id) DO NOTHING`,
+    [communityAId, communityBId, slugA, slugB],
+  );
+  await pool.query(
+    `INSERT INTO games (id, slug, title, published, client_game_id)
+     VALUES ($1::uuid, $2, $3, true, $2)`,
+    [gameId, gameClientRef, `Dual community game ${gameClientRef}`],
+  );
+  await pool.query(
+    `INSERT INTO community_games (community_id, game_id) VALUES ($1::uuid, $3::uuid), ($2::uuid, $3::uuid)
+     ON CONFLICT DO NOTHING`,
+    [communityAId, communityBId, gameId],
+  );
+  return { gameClientRef, gameId, communityAId, communityBId, slugA, slugB };
+}
+
 async function createIsolatedPublishedGame(pool: Pool): Promise<string> {
   const gameId = randomUUID();
   const clientRef = `privacy-game-${gameId.slice(0, 8)}`;
@@ -211,6 +247,41 @@ describe("community join and invite-create privacy (integration)", () => {
         })
       ).statusCode,
     ).toBe(201);
+  });
+
+  it("with community_id omitted, picks a linked community where the caller is a member (not lexicographic first)", async () => {
+    if (skip) {
+      return;
+    }
+    const fixture = await createGameWithTwoLinkedCommunities(pool);
+    const teen = await claimTeen(`Dual Member B ${randomUUID().slice(0, 6)}`);
+    const joinB = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${fixture.slugB}/join`,
+      headers: { authorization: `Bearer ${teen.device_token}` },
+    });
+    expect(joinB.statusCode).toBe(200);
+
+    const created = await createInvite(teen.device_token, { game_id: fixture.gameClientRef });
+    expect(created.statusCode).toBe(201);
+    const inviteId = (created.json() as { invite: { id: string } }).invite.id;
+    const stored = await pool.query<{ community_id: string }>(
+      `SELECT community_id::text FROM invites WHERE id = $1::uuid`,
+      [inviteId],
+    );
+    expect(stored.rows[0]?.community_id).toBe(fixture.communityBId);
+    expect(stored.rows[0]?.community_id).not.toBe(fixture.communityAId);
+  });
+
+  it("with community_id omitted and no membership on any linked community, returns 403 forbidden", async () => {
+    if (skip) {
+      return;
+    }
+    const fixture = await createGameWithTwoLinkedCommunities(pool);
+    const outsider = await claimTeen(`Dual Outsider ${randomUUID().slice(0, 6)}`);
+    const res = await createInvite(outsider.device_token, { game_id: fixture.gameClientRef });
+    expect(res.statusCode).toBe(403);
+    expect((res.json() as { code: string }).code).toBe("forbidden");
   });
 
   it("invite-create by non-member of target community returns 403 forbidden; member returns 201", async () => {
