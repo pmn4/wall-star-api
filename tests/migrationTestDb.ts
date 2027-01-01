@@ -31,6 +31,19 @@ function databaseUrlParts(url: string): { adminUrl: string } {
   return { adminUrl: parsed.toString() };
 }
 
+/**
+ * Roll back every applied migration whose timestamp is >= `timestamp` (node-pg-migrate --timestamp).
+ * Leaves the database at the last migration strictly before `timestamp`.
+ */
+export function migrateDownThroughTimestamp(databaseUrl: string, timestamp: number): void {
+  runMigrations(databaseUrl, `down ${timestamp} --timestamp`);
+}
+
+/** Apply pending migrations through `timestamp` inclusive (--timestamp). */
+export function migrateUpThroughTimestamp(databaseUrl: string, timestamp: number): void {
+  runMigrations(databaseUrl, `up ${timestamp} --timestamp`);
+}
+
 export function runMigrations(
   databaseUrl: string,
   args: string,

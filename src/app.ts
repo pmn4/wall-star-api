@@ -16,6 +16,7 @@ import { registerFeedRoutes } from "./routes/feed.js";
 import { registerInviteRoutes } from "./routes/invites.js";
 import { registerOnboardingRoutes } from "./routes/onboarding.js";
 import { registerParentRoutes } from "./routes/parent.js";
+import { registerRoutineRoutes } from "./routes/routines.js";
 import { registerSetRoutes } from "./routes/sets.js";
 import { registerAdminRoutes } from "./routes/admin.js";
 import { registerV1Routes } from "./routes/v1.js";
@@ -65,6 +66,7 @@ export async function buildApp() {
   await registerGameRoutes(app);
   await registerInviteRoutes(app);
   await registerSetRoutes(app);
+  await registerRoutineRoutes(app);
   await registerBadgeRoutes(app);
   await registerCommunityRoutes(app);
   await registerCommunityGroupRoutes(app);

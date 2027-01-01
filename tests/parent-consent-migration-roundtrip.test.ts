@@ -4,7 +4,13 @@ import { describe, expect, it } from "vitest";
 
 import { ConsentMethod } from "../internal/privacy/parentConsent.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
-import { runMigrations, withIsolatedDatabase } from "./migrationTestDb.js";
+import {
+  migrateDownThroughTimestamp,
+  runMigrations,
+  withIsolatedDatabase,
+} from "./migrationTestDb.js";
+
+const PARENT_CONSENT_EMAIL_TEXT_MIGRATION_TS = 1735067700000;
 
 const baseUrl = process.env.DATABASE_URL ?? "";
 
@@ -34,12 +40,7 @@ describe("parent consent email/text migration roundtrip", () => {
           [householdId],
         );
 
-        // Five downs: 810 private groups, 800 games mode, 790 private group name, 780 revoked, 770 email/text.
-        runMigrations(url, "down 1");
-        runMigrations(url, "down 1");
-        runMigrations(url, "down 1");
-        runMigrations(url, "down 1");
-        runMigrations(url, "down 1");
+        migrateDownThroughTimestamp(url, PARENT_CONSENT_EMAIL_TEXT_MIGRATION_TS);
 
         const after770Down = await pool.query<{ consent_method: string }>(
           `SELECT consent_method FROM parent_accounts WHERE household_id = $1::uuid LIMIT 1`,
