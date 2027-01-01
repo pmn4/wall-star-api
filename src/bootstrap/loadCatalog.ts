@@ -75,7 +75,7 @@ async function loadRoutines(pool: Pool): Promise<Map<string, RoutineCatalogRow>>
             ) AS phases
      FROM routines r
      LEFT JOIN routine_phases rp ON rp.routine_id = r.id
-     WHERE r.published = true
+     WHERE r.published = true AND r.owner_player_profile_id IS NULL
      GROUP BY r.id
      ORDER BY r.title`,
   );
