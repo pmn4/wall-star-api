@@ -103,16 +103,16 @@ describe("multi-player device household routes (integration)", () => {
     expect(theoSet.statusCode).toBe(201);
     expect(miaSet.statusCode).toBe(201);
 
-    const rows = await pool.query<{ player_profile_id: string; total_reps: number }>(
-      `SELECT gs.player_profile_id::text, sr.total_reps
+    const rows = await pool.query<{ player_profile_id: string; rep_count: number }>(
+      `SELECT gs.player_profile_id::text, sr.rep_count
        FROM set_records sr
        JOIN game_sessions gs ON gs.id = sr.game_session_id
        WHERE gs.player_profile_id = ANY($1::uuid[])
-       ORDER BY sr.total_reps`,
+       ORDER BY sr.rep_count`,
       [[theoBody.player_profile_id, miaBody.player_profile_id]],
     );
     expect(rows.rowCount).toBe(2);
-    expect(rows.rows.map((r) => r.total_reps).sort()).toEqual([11, 22]);
+    expect(rows.rows.map((r) => r.rep_count).sort()).toEqual([11, 22]);
   });
 
   it("sibling adds 13+ kid as active without approval request", async () => {
