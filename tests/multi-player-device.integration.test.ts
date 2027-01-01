@@ -12,6 +12,16 @@ import { insertParentWithWspToken } from "./parentTestFixtures.js";
 const SEED_GAME = "game-team-wed";
 const THEO_NAME = "Theo";
 const MIA_NAME = "Mia";
+const VICTIM_SECRET_NAME = "VictimSecretClaimName";
+
+function expectAlreadyClaimedBody(body: Record<string, unknown>): void {
+  expect(body.code).toBe("already_claimed");
+  expect(typeof body.message).toBe("string");
+  expect(body).not.toHaveProperty("device_token");
+  expect(body).not.toHaveProperty("player_profile_id");
+  expect(body).not.toHaveProperty("household_id");
+  expect(body).not.toHaveProperty("display_name");
+}
 
 function tokenHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -473,6 +483,30 @@ describe("multi-player device household routes (integration)", () => {
     }
   });
 
+  it("claim replay accepts bearer token from the same household on the install", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const first = await claimOnInstall(THEO_NAME, "teen", installId);
+    const firstBody = first.json() as { player_profile_id: string; device_token: string };
+
+    const replay = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      headers: { authorization: `Bearer ${firstBody.device_token}` },
+      payload: {
+        display_name: "Ignored",
+        age_band: "teen",
+        device_install_id: installId,
+      },
+    });
+    expect(replay.statusCode).toBe(200);
+    expect((replay.json() as { player_profile_id: string }).player_profile_id).toBe(
+      firstBody.player_profile_id,
+    );
+  });
+
   it("claim replay still returns the original claimed player", async () => {
     if (skip) {
       return;
@@ -506,6 +540,113 @@ describe("multi-player device household routes (integration)", () => {
     expect(replay.statusCode).toBe(200);
     const replayBody = replay.json() as { player_profile_id: string };
     expect(replayBody.player_profile_id).toBe(firstBody.player_profile_id);
+  });
+
+  it("rejects wst_ add-player when device_install_id belongs to another household", async () => {
+    if (skip) {
+      return;
+    }
+    const victimInstall = randomUUID();
+    const victim = await claimOnInstall(VICTIM_SECRET_NAME, "teen", victimInstall);
+    const victimBody = victim.json() as {
+      device_token: string;
+      player_profile_id: string;
+      household_id: string;
+    };
+
+    const attackerInstall = randomUUID();
+    const attacker = await claimOnInstall(THEO_NAME, "teen", attackerInstall);
+    const attackerBody = attacker.json() as { device_token: string; household_id: string };
+
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${attackerBody.device_token}` },
+      payload: {
+        display_name: MIA_NAME,
+        age_band: "teen",
+        device_install_id: victimInstall,
+      },
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect((blocked.json() as { code: string }).code).toBe("forbidden");
+
+    const planted = await pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM device_credentials
+       WHERE device_install_id = $1::uuid AND household_id = $2::uuid`,
+      [victimInstall, attackerBody.household_id],
+    );
+    expect(Number(planted.rows[0]?.count ?? "0")).toBe(0);
+
+    const victimSet = await postSet(victimBody.device_token, victimBody.player_profile_id, 5);
+    expect(victimSet.statusCode).toBe(201);
+  });
+
+  it("rejects parent wsp_ add-player when install is not in the parent household", async () => {
+    if (skip) {
+      return;
+    }
+    const victimInstall = randomUUID();
+    await claimOnInstall(VICTIM_SECRET_NAME, "teen", victimInstall);
+
+    const attackerInstall = randomUUID();
+    const attacker = await claimOnInstall(THEO_NAME, "teen", attackerInstall);
+    const attackerHousehold = (attacker.json() as { household_id: string }).household_id;
+    const { parentToken } = await insertParentWithWspToken(pool, attackerHousehold);
+
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${parentToken}` },
+      payload: {
+        display_name: MIA_NAME,
+        age_band: "teen",
+        device_install_id: victimInstall,
+      },
+    });
+    expect(blocked.statusCode).toBe(403);
+  });
+
+  it("blocks cross-household add-player plus claim replay attack without leaking victim identity", async () => {
+    if (skip) {
+      return;
+    }
+    const victimInstall = randomUUID();
+    const victim = await claimOnInstall(VICTIM_SECRET_NAME, "teen", victimInstall);
+    const victimBody = victim.json() as { device_token: string; player_profile_id: string };
+
+    const attackerInstall = randomUUID();
+    const attacker = await claimOnInstall(THEO_NAME, "teen", attackerInstall);
+    const attackerBody = attacker.json() as { device_token: string };
+
+    const add = await app.inject({
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${attackerBody.device_token}` },
+      payload: {
+        display_name: MIA_NAME,
+        age_band: "teen",
+        device_install_id: victimInstall,
+      },
+    });
+    expect(add.statusCode).toBe(403);
+
+    const replay = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      headers: { authorization: `Bearer ${attackerBody.device_token}` },
+      payload: {
+        display_name: "AttackerReplay",
+        age_band: "teen",
+        device_install_id: victimInstall,
+      },
+    });
+    expect(replay.statusCode).toBe(409);
+    expectAlreadyClaimedBody(replay.json() as Record<string, unknown>);
+    expect(JSON.stringify(replay.json())).not.toContain(VICTIM_SECRET_NAME);
+
+    const victimSet = await postSet(victimBody.device_token, victimBody.player_profile_id, 9);
+    expect(victimSet.statusCode).toBe(201);
   });
 
   it("cross-household list does not leak other household players", async () => {

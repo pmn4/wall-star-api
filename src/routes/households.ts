@@ -14,6 +14,10 @@ import {
   insertPlayerDeviceCredential,
   rotatePlayerDeviceCredential,
 } from "../households/deviceCredential.js";
+import {
+  deviceInstallBelongsToHousehold,
+  loadCredentialBoundInstall,
+} from "../households/installAccess.js";
 import { loadPickerAliasesForPlayers } from "../households/playerAlias.js";
 import { householdPlayerLimitMax } from "../households/playerLimit.js";
 import { parentLinkCodeDeviceRateLimitPreHandler } from "../middleware/parentLinkCodeRateLimit.js";
@@ -56,6 +60,24 @@ function pickerStatus(isUnder13: boolean, onboardingApprovalStatus: string | nul
     return "active";
   }
   return "pending_parent_approval";
+}
+
+async function ensureAddPlayerDeviceInstallAllowed(
+  principal: Awaited<ReturnType<typeof requireHouseholdPrincipal>>,
+  deviceUuid: string,
+): Promise<void> {
+  const pool = getPool();
+  if (principal.kind === "device") {
+    const boundInstall = await loadCredentialBoundInstall(pool, principal.credentialId);
+    if (!boundInstall || boundInstall !== deviceUuid) {
+      throw new ApiError(ApiErrorCode.forbidden, "Device install mismatch", 403);
+    }
+    return;
+  }
+  const owned = await deviceInstallBelongsToHousehold(pool, deviceUuid, principal.householdId);
+  if (!owned) {
+    throw new ApiError(ApiErrorCode.forbidden, "Device install not in household", 403);
+  }
 }
 
 async function parseCreatePlayerBody(
@@ -230,7 +252,10 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
     void reply.status(200).send({ players });
   });
 
-  app.post("/v1/households/me/players", async (request, reply) => {
+  app.post(
+    "/v1/households/me/players",
+    { config: { rateLimit: onboardingClaimRateLimit() } },
+    async (request, reply) => {
     let principal;
     try {
       principal = await requireHouseholdPrincipal(request, reply);
@@ -247,6 +272,16 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
       return;
     }
     const { displayName, ageBandResponse, ageSource, isUnder13, deviceUuid } = parsed;
+
+    try {
+      await ensureAddPlayerDeviceInstallAllowed(principal, deviceUuid);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        return;
+      }
+      throw err;
+    }
 
     const householdId = principal.householdId;
     const pool = getPool();
@@ -339,7 +374,8 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
     } finally {
       client.release();
     }
-  });
+  },
+  );
 
   app.post(
     "/v1/households/me/players/:playerProfileId/token",

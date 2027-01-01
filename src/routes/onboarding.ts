@@ -78,13 +78,17 @@ async function bearerMatchesActiveInstallCredential(
   client: PoolClient,
   deviceUuid: string,
   bearerToken: string,
+  claimHouseholdId: string,
 ): Promise<boolean> {
   const tokenHash = createHash("sha256").update(bearerToken).digest("hex");
   const row = await client.query<{ token_hash: string }>(
     `SELECT token_hash FROM device_credentials
-     WHERE device_install_id = $1::uuid AND revoked_at IS NULL AND token_hash = $2
+     WHERE device_install_id = $1::uuid
+       AND revoked_at IS NULL
+       AND token_hash = $2
+       AND household_id = $3::uuid
      LIMIT 1`,
-    [deviceUuid, tokenHash],
+    [deviceUuid, tokenHash, claimHouseholdId],
   );
   const stored = row.rows[0]?.token_hash;
   if (!stored) {
@@ -105,7 +109,10 @@ async function hasReplayProof(
   bearerToken: string | null,
   claimSecret: string | null,
 ): Promise<boolean> {
-  if (bearerToken && (await bearerMatchesActiveInstallCredential(client, deviceUuid, bearerToken))) {
+  if (
+    bearerToken &&
+    (await bearerMatchesActiveInstallCredential(client, deviceUuid, bearerToken, row.household_id))
+  ) {
     return true;
   }
   if (claimSecret && claimSecretsMatch(claimSecret, row.claim_secret_hash)) {
@@ -125,7 +132,12 @@ async function maybeBackfillClaimSecretHash(
   if (row.claim_secret_hash || !claimSecret || !bearerToken) {
     return;
   }
-  const bearerOk = await bearerMatchesActiveInstallCredential(client, deviceUuid, bearerToken);
+  const bearerOk = await bearerMatchesActiveInstallCredential(
+    client,
+    deviceUuid,
+    bearerToken,
+    row.household_id,
+  );
   if (!bearerOk) {
     return;
   }

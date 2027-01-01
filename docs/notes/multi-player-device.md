@@ -10,6 +10,8 @@ Several kid profiles can share one iOS install. Each profile has its own active 
 
 ## Adding players
 
+`POST /v1/households/me/players` is rate-limited like onboarding claim. The `device_install_id` must already belong to the caller's household: for `wst_`, it must match the credential's bound install; for `wsp_`, the install must appear on `device_install_claims` or an active credential for that household. Claim replay accepts a bearer only when that credential's `household_id` matches the install claim row.
+
 | Actor | Under-13 | Result |
 |-------|----------|--------|
 | Parent `wsp_` | yes | `status: active`, `onboarding_claim` inserted as **approved** (`resolved_at` set; `decided_by_parent_account_id` in payload) |

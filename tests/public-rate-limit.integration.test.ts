@@ -73,6 +73,42 @@ describe("public API rate limits (integration)", () => {
     expect(body.code).toBe("rate_limited");
   });
 
+  it("returns 429 on POST /v1/households/me/players when claim limit is exceeded", async () => {
+    if (skip) {
+      return;
+    }
+    const clientIp = "203.0.113.55";
+    const installId = randomUUID();
+    const host = await injectFromClient(clientIp, {
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: "Rate Host", age_band: "teen", device_install_id: installId },
+    });
+    expect(host.statusCode).toBe(201);
+    const hostBody = host.json() as { device_token: string };
+    const payloadBase = {
+      age_band: "teen" as const,
+      device_install_id: installId,
+    };
+    for (let i = 0; i < 2; i++) {
+      const ok = await injectFromClient(clientIp, {
+        method: "POST",
+        url: "/v1/households/me/players",
+        headers: { authorization: `Bearer ${hostBody.device_token}` },
+        payload: { ...payloadBase, display_name: `Rate Sibling ${i}` },
+      });
+      expect(ok.statusCode).toBe(201);
+    }
+    const limited = await injectFromClient(clientIp, {
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${hostBody.device_token}` },
+      payload: { ...payloadBase, display_name: "Rate Sibling blocked" },
+    });
+    expect(limited.statusCode).toBe(429);
+    expect((limited.json() as { code: string }).code).toBe("rate_limited");
+  });
+
   it("returns 429 on POST /v1/onboarding/claim when claim limit is exceeded", async () => {
     if (skip) {
       return;
