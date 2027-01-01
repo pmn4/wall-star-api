@@ -90,7 +90,8 @@ describe("public API rate limits (integration)", () => {
       age_band: "teen" as const,
       device_install_id: installId,
     };
-    for (let i = 0; i < 2; i++) {
+    // Same max/window as onboarding claim; bucket is per-route (3 allowed, 4th is limited).
+    for (let i = 0; i < 3; i++) {
       const ok = await injectFromClient(clientIp, {
         method: "POST",
         url: "/v1/households/me/players",
