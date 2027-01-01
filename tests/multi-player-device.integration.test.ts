@@ -179,14 +179,16 @@ describe("multi-player device household routes (integration)", () => {
     expect((setRes.json() as { publish_status: string }).publish_status).toBe("held_for_parent");
   });
 
-  it("parent adds under-13 kid as active without onboarding approval request", async () => {
+  it("parent adds under-13 kid with pre-approved onboarding_claim; set publishes when consent passes", async () => {
     if (skip) {
       return;
     }
     const installId = randomUUID();
     const teen = await claimOnInstall(THEO_NAME, "teen", installId);
     const householdId = (teen.json() as { household_id: string }).household_id;
-    const { parentToken } = await insertParentWithWspToken(pool, householdId);
+    const { parentToken, parentAccountId } = await insertParentWithWspToken(pool, householdId, {
+      coppaVerified: true,
+    });
 
     const res = await app.inject({
       method: "POST",
@@ -199,14 +201,55 @@ describe("multi-player device household routes (integration)", () => {
       },
     });
     expect(res.statusCode).toBe(201);
-    const body = res.json() as { status: string; player_profile_id: string };
+    const body = res.json() as {
+      status: string;
+      player_profile_id: string;
+      device_token: string;
+      approval_request_id?: string;
+    };
     expect(body.status).toBe("active");
-    const reqs = await pool.query(
-      `SELECT COUNT(*)::int AS c FROM parent_approval_requests
-       WHERE player_profile_id = $1::uuid AND request_type = 'onboarding_claim'`,
+    expect(body.approval_request_id).toBeUndefined();
+
+    const req = await pool.query<{
+      status: string;
+      resolved_at: Date | null;
+      payload: { decided_by_parent_account_id?: string };
+    }>(
+      `SELECT status::text, resolved_at, payload
+       FROM parent_approval_requests
+       WHERE player_profile_id = $1::uuid AND request_type = 'onboarding_claim'
+       ORDER BY created_at DESC LIMIT 1`,
       [body.player_profile_id],
     );
-    expect(reqs.rows[0]?.c).toBe(0);
+    expect(req.rowCount).toBe(1);
+    expect(req.rows[0]?.status).toBe("approved");
+    expect(req.rows[0]?.resolved_at).not.toBeNull();
+    expect(req.rows[0]?.payload.decided_by_parent_account_id).toBe(parentAccountId);
+
+    await pool.query(
+      `UPDATE parent_settings SET leaderboard_opt_in = true, feed_visible_to_friends = false
+       WHERE household_id = $1::uuid`,
+      [householdId],
+    );
+    await pool.query(
+      `INSERT INTO player_game_privacy (player_profile_id, show_on_leaderboard, show_display_name_publicly)
+       VALUES ($1::uuid, true, false)
+       ON CONFLICT (player_profile_id)
+       DO UPDATE SET show_on_leaderboard = true, show_display_name_publicly = false`,
+      [body.player_profile_id],
+    );
+
+    const setRes = await postSet(body.device_token, body.player_profile_id, 19);
+    expect(setRes.statusCode).toBe(201);
+    expect((setRes.json() as { publish_status: string }).publish_status).toBe("posted");
+
+    const pub = await pool.query<{ published_to_leaderboard: boolean }>(
+      `SELECT sr.published_to_leaderboard FROM set_records sr
+       JOIN game_sessions gs ON gs.id = sr.game_session_id
+       WHERE gs.player_profile_id = $1::uuid`,
+      [body.player_profile_id],
+    );
+    expect(pub.rows[0]?.published_to_leaderboard).toBe(true);
   });
 
   it("profile picker lists household players with aliases only", async () => {

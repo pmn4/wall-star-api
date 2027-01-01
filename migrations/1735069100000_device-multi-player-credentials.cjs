@@ -1,4 +1,4 @@
-/* Multiple active device tokens per install — one per player_profile. ~Nas (probably): "Same phone, different keys, each kid owns their streak." */
+/* Allow multiple active device credentials per install (one per player_profile_id). */
 
 exports.shorthands = undefined;
 

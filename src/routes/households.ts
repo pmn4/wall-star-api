@@ -299,6 +299,22 @@ export async function registerHouseholdRoutes(app: FastifyInstance): Promise<voi
           ],
         );
         approvalRequestId = approval.rows[0]?.id;
+      } else if (isUnder13 && principal.kind === "parent") {
+        // Parent creation satisfies onboarding gate; sets follow canPublishForPlayer like post-approve claim.
+        await client.query(
+          `INSERT INTO parent_approval_requests (
+             household_id, player_profile_id, request_type, payload, status, resolved_at
+           ) VALUES ($1::uuid, $2::uuid, 'onboarding_claim', $3::jsonb, 'approved', now())`,
+          [
+            householdId,
+            playerId,
+            JSON.stringify({
+              display_name: displayName,
+              age_band: ageBandResponse,
+              decided_by_parent_account_id: principal.parentAccountId,
+            }),
+          ],
+        );
       }
 
       const deviceToken = await insertPlayerDeviceCredential(

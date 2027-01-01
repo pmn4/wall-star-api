@@ -12,7 +12,7 @@ Several kid profiles can share one iOS install. Each profile has its own active 
 
 | Actor | Under-13 | Result |
 |-------|----------|--------|
-| Parent `wsp_` | yes | `status: active`, no `onboarding_claim` row (parent attests) |
+| Parent `wsp_` | yes | `status: active`, `onboarding_claim` inserted as **approved** (`resolved_at` set; `decided_by_parent_account_id` in payload) |
 | Sibling `wst_` | yes | `status: pending_parent_approval`, `onboarding_claim` like first-time claim; sets held until approve |
 | Either | 13+ | `status: active` |
 
@@ -29,5 +29,3 @@ Household cap: `HOUSEHOLD_PLAYER_LIMIT_MAX` (default **8**) → **409** `househo
 | 403 | `forbidden` | `wst_` token mint with `device_install_id` not matching the caller’s bound install |
 | 404 | `not_found` | Player not in caller’s household |
 | 409 | `household_player_limit` | At cap |
-
-~Nas (probably): "One phone, many walls — each kid holds their own call."
