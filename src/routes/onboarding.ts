@@ -19,6 +19,7 @@ import { mintDeviceToken, parseUuid } from "../auth/deviceToken.js";
 import { getPool } from "../db.js";
 import { ApiErrorCode, errorBody } from "../errors.js";
 import { isInviteUnavailable } from "../inviteEligibility.js";
+import { rotatePlayerDeviceCredential } from "../households/deviceCredential.js";
 import { onboardingClaimRateLimit } from "../middleware/publicRateLimit.js";
 import { accountStateFromApproval } from "../setStatus.js";
 
@@ -77,13 +78,17 @@ async function bearerMatchesActiveInstallCredential(
   client: PoolClient,
   deviceUuid: string,
   bearerToken: string,
+  claimHouseholdId: string,
 ): Promise<boolean> {
   const tokenHash = createHash("sha256").update(bearerToken).digest("hex");
   const row = await client.query<{ token_hash: string }>(
     `SELECT token_hash FROM device_credentials
-     WHERE device_install_id = $1::uuid AND revoked_at IS NULL
+     WHERE device_install_id = $1::uuid
+       AND revoked_at IS NULL
+       AND token_hash = $2
+       AND household_id = $3::uuid
      LIMIT 1`,
-    [deviceUuid],
+    [deviceUuid, tokenHash, claimHouseholdId],
   );
   const stored = row.rows[0]?.token_hash;
   if (!stored) {
@@ -104,42 +109,16 @@ async function hasReplayProof(
   bearerToken: string | null,
   claimSecret: string | null,
 ): Promise<boolean> {
-  if (bearerToken && (await bearerMatchesActiveInstallCredential(client, deviceUuid, bearerToken))) {
+  if (
+    bearerToken &&
+    (await bearerMatchesActiveInstallCredential(client, deviceUuid, bearerToken, row.household_id))
+  ) {
     return true;
   }
   if (claimSecret && claimSecretsMatch(claimSecret, row.claim_secret_hash)) {
     return true;
   }
   return false;
-}
-
-/** Revoke prior active creds for this install and insert a fresh token row for the same player. */
-async function rotateDeviceCredential(
-  client: PoolClient,
-  householdId: string,
-  playerId: string,
-  deviceUuid: string,
-): Promise<string> {
-  const { token, tokenHash } = mintDeviceToken();
-  await client.query(
-    `UPDATE device_credentials
-     SET revoked_at = now()
-     WHERE device_install_id = $1::uuid AND revoked_at IS NULL`,
-    [deviceUuid],
-  );
-  await client.query(
-    `INSERT INTO device_credentials (
-       household_id, player_profile_id, token_hash, device_install_id
-     ) VALUES ($1::uuid, $2::uuid, $3, $4::uuid)`,
-    [householdId, playerId, tokenHash, deviceUuid],
-  );
-  await client.query(
-    `INSERT INTO player_devices (player_profile_id, device_install_id, platform)
-     VALUES ($1::uuid, $2::uuid, 'ios')
-     ON CONFLICT (player_profile_id, device_install_id) DO UPDATE SET last_seen_at = now()`,
-    [playerId, deviceUuid],
-  );
-  return token;
 }
 
 /** Store claim_secret hash on first Bearer-proven replay when the initial claim omitted it; never overwrite. */
@@ -153,7 +132,12 @@ async function maybeBackfillClaimSecretHash(
   if (row.claim_secret_hash || !claimSecret || !bearerToken) {
     return;
   }
-  const bearerOk = await bearerMatchesActiveInstallCredential(client, deviceUuid, bearerToken);
+  const bearerOk = await bearerMatchesActiveInstallCredential(
+    client,
+    deviceUuid,
+    bearerToken,
+    row.household_id,
+  );
   if (!bearerOk) {
     return;
   }
@@ -175,7 +159,12 @@ async function sendSuccessfulReplay(
     client,
     row.player_profile_id,
   );
-  const token = await rotateDeviceCredential(client, row.household_id, row.player_profile_id, deviceUuid);
+  const token = await rotatePlayerDeviceCredential(
+    client,
+    row.household_id,
+    row.player_profile_id,
+    deviceUuid,
+  );
   await client.query("COMMIT");
 
   const replayAgeBand = row.is_under_13 ? "under13" : "teen";
@@ -399,7 +388,7 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
                ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4)`,
               [deviceUuid, playerId, householdId, claimSecretHash],
             );
-            token = await rotateDeviceCredential(client, householdId, playerId, deviceUuid);
+            token = await rotatePlayerDeviceCredential(client, householdId, playerId, deviceUuid);
           } else {
             const minted = mintDeviceToken();
             token = minted.token;

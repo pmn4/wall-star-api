@@ -26,6 +26,9 @@ OpenAPI UI: `GET /docs` when the server is running.
 | POST | `/v1/invites/redeem` | **Implemented** — device token; join private group via `purpose=community` code |
 | POST | `/v1/invites/:id/retry` | **Implemented** — refresh failed invite |
 | POST | `/v1/onboarding/claim` | **Implemented** — household + player + device token |
+| GET | `/v1/households/me/players` | **Implemented** — `wst_` or `wsp_`; profile picker (alias-only) |
+| POST | `/v1/households/me/players` | **Implemented** — add player on device; sibling under-13 → pending approval |
+| POST | `/v1/households/me/players/:playerProfileId/token` | **Implemented** — mint/switch `wst_` for player on install |
 | POST | `/v1/households` | Stub |
 | GET | `/v1/households/me` | Stub |
 | GET | `/v1/parent/approvals` | **Implemented** — `wsp_`; household-scoped list (`docs/notes/parent-approvals.md`) |

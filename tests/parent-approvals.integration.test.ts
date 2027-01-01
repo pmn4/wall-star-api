@@ -401,9 +401,8 @@ describe("parent approvals in production semantics (integration)", () => {
 
   it.each(["production", "staging"] as const)(
     "legacy Bearer parent: and wst_ are rejected on list/approve/deny when NODE_ENV=%s",
-    async (nodeEnv, ctx) => {
+    async (nodeEnv) => {
       if (skip) {
-        ctx.skip();
         return;
       }
       process.env.NODE_ENV = nodeEnv;

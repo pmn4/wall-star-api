@@ -109,6 +109,18 @@ New error codes: `adult_signal_required` (403), `owner_must_transfer_or_delete` 
 - **HTTP:** `POST /v1/onboarding/claim`
 - **Body:** `display_name`, `age_band`, optional `device_install_id` (UUID), optional `invite_code`, optional `claim_secret` (≥128-bit CSPRNG, e.g. 32 random bytes as base64url; 32–256 chars)
 
+## Multi-player on one device
+
+One physical install can hold **one `wst_` token per player profile** (Keychain entry keyed by `player_profile_id`). Siblings switch profiles without parent auth; adding a new under-13 player from a sibling device token still requires parent approval.
+
+| Route | Auth | Notes |
+|-------|------|--------|
+| `GET /v1/households/me/players` | `wst_` or `wsp_` | `{ players: [{ player_profile_id, alias, avatar_emoji, status }] }` — no `display_name` |
+| `POST /v1/households/me/players` | `wst_` or `wsp_` | Body: `display_name`, `age_band`, `age_source?`, `device_install_id`; returns new `device_token` |
+| `POST /v1/households/me/players/:id/token` | `wst_` or `wsp_` | Body or `X-Device-Install-Id`: `device_install_id`; `{ device_token }` — revokes only that player’s prior token on the install |
+
+`device_install_claims` still binds the **first** claimed player per install (`POST /v1/onboarding/claim` replay returns that player). Details: `docs/notes/multi-player-device.md`.
+
 ## Parent approval queue
 
 Linked parents (`Authorization: Bearer wsp_…`). Full contract: `docs/notes/parent-approvals.md`.

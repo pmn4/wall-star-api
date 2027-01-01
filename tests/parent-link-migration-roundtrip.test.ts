@@ -3,7 +3,13 @@ import pg from "pg";
 import { describe, expect, it } from "vitest";
 
 import { requireIntegrationDatabase } from "./integrationDb.js";
-import { runMigrations, withIsolatedDatabase } from "./migrationTestDb.js";
+import {
+  migrateDownThroughTimestamp,
+  runMigrations,
+  withIsolatedDatabase,
+} from "./migrationTestDb.js";
+
+const PARENT_LINK_MIGRATION_TS = 1735067600000;
 
 const baseUrl = process.env.DATABASE_URL ?? "";
 
@@ -34,8 +40,8 @@ describe("parent link + consent migration roundtrip", () => {
         await pool.end();
       }
 
-      runMigrations(url, "down 1");
-      runMigrations(url, "up 1");
+      migrateDownThroughTimestamp(url, PARENT_LINK_MIGRATION_TS);
+      runMigrations(url, "up");
     });
   }, 120_000);
 });
