@@ -92,9 +92,9 @@ Header: `Authorization: Bearer <device_token>` (value from claim).
 - `published_to_leaderboard` is `false` while onboarding approval is pending; `true` for teen (`age_band` not under-13) on create.
 - Response `status`: `posted` | `held_for_parent` | `rejected`.
 
-## Parent approve (`POST /v1/parent/approvals/:requestId/approve`)
+## Parent approvals
 
-Auth: `Authorization: Bearer parent:<parent_accounts.id>` (stub until Sign in with Apple). **Enabled only when `NODE_ENV` is `development` or `test`**; otherwise `501`.
+`wsp_` household auth in all environments. List/approve/deny: `docs/notes/parent-approvals.md`. Fixtures may use `Bearer parent:<uuid>` only when `NODE_ENV` is `development` or `test`.
 
 ## iOS (Plumb)
 
@@ -108,4 +108,4 @@ Auth: `Authorization: Bearer parent:<parent_accounts.id>` (stub until Sign in wi
 
 ## Deploy note
 
-Heroku sets `NODE_ENV=production` by default; stub parent approve stays `501` unless overridden.
+Production uses `wsp_` tokens from `POST /v1/parent/session` (or future Sign in with Apple); approve/deny/list are not env-gated.

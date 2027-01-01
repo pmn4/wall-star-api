@@ -27,12 +27,10 @@ import { registerParentConsentRoutes } from "../parent/consentRoutes.js";
 import { registerParentSettingsRoutes } from "../parent/parentSettingsRoutes.js";
 import { registerPrivateGroupNameRoutes } from "../parent/privateGroupNameRoutes.js";
 import { getConsentMessageSender } from "../parent/consentSender.js";
-
-/** Stub parent approve only in dev/test; unset NODE_ENV is disabled (fail closed). */
-function isStubParentApproveEnabled(): boolean {
-  const env = process.env.NODE_ENV?.trim().toLowerCase();
-  return env === "development" || env === "test";
-}
+import {
+  listParentApprovalsForHousehold,
+  type ParentApprovalListStatus,
+} from "../parent/listParentApprovals.js";
 
 function sendInvalidLinkCode(reply: import("fastify").FastifyReply): void {
   void reply.status(401).send(errorBody(ApiErrorCode.unauthorized, "Invalid or expired link code"));
@@ -187,14 +185,42 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
     void reply.status(204).send();
   });
 
-  app.post("/v1/parent/approvals/:requestId/approve", async (request, reply) => {
-    if (!isStubParentApproveEnabled()) {
-      void reply
-        .status(501)
-        .send(errorBody(ApiErrorCode.notImplemented, "Parent approval not available in production"));
-      return;
+  app.get("/v1/parent/approvals", async (request, reply) => {
+    let principal;
+    try {
+      principal = await requireParentPrincipal(request, reply);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        return;
+      }
+      throw err;
     }
 
+    const rawStatus = (request.query as { status?: unknown }).status;
+    let status: ParentApprovalListStatus = "pending";
+    if (rawStatus !== undefined) {
+      if (typeof rawStatus !== "string") {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, "status must be a string"));
+        return;
+      }
+      const normalized = rawStatus.trim().toLowerCase();
+      if (normalized === "pending" || normalized === "approved" || normalized === "denied") {
+        status = normalized;
+      } else {
+        void reply
+          .status(400)
+          .send(errorBody(ApiErrorCode.validation, "status must be pending, approved, or denied"));
+        return;
+      }
+    }
+
+    const pool = getPool();
+    const approvals = await listParentApprovalsForHousehold(pool, principal.householdId, status);
+    void reply.send({ approvals });
+  });
+
+  app.post("/v1/parent/approvals/:requestId/approve", async (request, reply) => {
     let principal;
     try {
       principal = await requireParentPrincipal(request, reply);
@@ -233,14 +259,9 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         [approvalId],
       );
       const row = pending.rows[0];
-      if (!row) {
+      if (!row || row.household_id !== principal.householdId) {
         await client.query("ROLLBACK");
         void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Approval request not found"));
-        return;
-      }
-      if (row.household_id !== principal.householdId) {
-        await client.query("ROLLBACK");
-        void reply.status(403).send(errorBody(ApiErrorCode.forbidden, "Approval request not in your household"));
         return;
       }
       if (row.status !== "pending") {
@@ -388,13 +409,6 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
   });
 
   app.post("/v1/parent/approvals/:requestId/deny", async (request, reply) => {
-    if (!isStubParentApproveEnabled()) {
-      void reply
-        .status(501)
-        .send(errorBody(ApiErrorCode.notImplemented, "Parent approval not available in production"));
-      return;
-    }
-
     let principal;
     try {
       principal = await requireParentPrincipal(request, reply);
@@ -430,12 +444,8 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         [approvalId],
       );
       const ex = existing.rows[0];
-      if (!ex) {
+      if (!ex || ex.household_id !== principal.householdId) {
         void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Approval request not found"));
-        return;
-      }
-      if (ex.household_id !== principal.householdId) {
-        void reply.status(403).send(errorBody(ApiErrorCode.forbidden, "Approval request not in your household"));
         return;
       }
       void reply.status(409).send(errorBody(ApiErrorCode.conflict, "Approval request is not pending"));

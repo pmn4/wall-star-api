@@ -21,7 +21,7 @@
 
 ## Parent approval
 
-- `request_type`: `group_create`, `group_join`. Approve creates community or membership; deny sets `status=denied` with no side effects. Consent re-checked at approve via `canPublishForPlayer`.
+- `request_type`: `group_create`, `group_join`. **`GET /v1/parent/approvals`** (`wsp_`) lists household rows; approve creates community or membership; deny sets `status=denied` with no side effects. Consent re-checked at approve via `canPublishForPlayer`. See `docs/notes/parent-approvals.md`.
 - **`group_join` approve:** Re-locks the invite, re-checks expiry/max uses and inviter eligibility. On failure returns **410** `invite_expired`; the approval row stays **`pending`** (no membership). `use_count` increments only when under `max_uses`.
 - **Visibility:** `GET /v1/communities?mine=true` returns `{ communities, requests }`; `GET /v1/approval-requests/:id` returns `{ approval_request_id, status }` for the caller only.
 
