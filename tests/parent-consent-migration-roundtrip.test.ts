@@ -34,7 +34,8 @@ describe("parent consent email/text migration roundtrip", () => {
           [householdId],
         );
 
-        // Three downs: 790 private group name, 780 revoked state, then 770 email/text plus.
+        // Four downs: 800 games mode, 790 private group name, 780 revoked state, then 770 email/text plus.
+        runMigrations(url, "down 1");
         runMigrations(url, "down 1");
         runMigrations(url, "down 1");
         runMigrations(url, "down 1");

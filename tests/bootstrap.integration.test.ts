@@ -26,6 +26,7 @@ import { requireIntegrationDatabase } from "./integrationDb.js";
 
 type BootstrapGame = {
   client_game_id: string;
+  mode: "grinder" | "locked_in";
   participant_count: number;
   current_leader: { leaderboard_display_name: string; rep_count: number } | null;
   routine: { phases: Array<{ phase_index: number; title: string }> } | null;
@@ -866,6 +867,99 @@ describe.sequential("GET /v1/bootstrap catalog (integration)", () => {
     expect(entries[0]?.best_total_reps).toBe(leaderReps);
     expect(game?.current_leader?.leaderboard_display_name).toBe(entries[0]?.leaderboard_display_name);
     expect(game?.current_leader?.leaderboard_display_name).not.toBe(collidingStored);
+  });
+
+  it("includes mode grinder in bootstrap when games.mode uses the column default", async () => {
+    if (skip) {
+      return;
+    }
+    const tag = fixtureTag();
+    const inserted = await pool.query<{ id: string; client_game_id: string }>(
+      `INSERT INTO games (slug, title, published, client_game_id)
+       VALUES ($1, $2, true, $1)
+       RETURNING id::text, client_game_id`,
+      [`mode-default-${tag}`, `Mode Default ${tag}`],
+    );
+    const clientId = inserted.rows[0]!.client_game_id;
+    const res = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+    expect(res.statusCode).toBe(200);
+    const row = (
+      res.json() as { catalog: { games: { client_game_id: string; mode: string }[] } }
+    ).catalog.games.find((g) => g.client_game_id === clientId);
+    expect(row).toBeDefined();
+    expect(row).toHaveProperty("mode", "grinder");
+
+    await pool.query(`DELETE FROM games WHERE id = $1::uuid`, [inserted.rows[0]!.id]);
+  });
+
+  it("includes mode locked_in in bootstrap when games.mode is locked_in", async () => {
+    if (skip) {
+      return;
+    }
+    const tag = fixtureTag();
+    const inserted = await pool.query<{ id: string; client_game_id: string }>(
+      `INSERT INTO games (slug, title, published, client_game_id, mode)
+       VALUES ($1, $2, true, $1, 'locked_in')
+       RETURNING id::text, client_game_id`,
+      [`mode-locked-${tag}`, `Mode Locked ${tag}`],
+    );
+    const clientId = inserted.rows[0]!.client_game_id;
+    const game = await gameByClientId(clientId);
+    expect(game).toBeDefined();
+    expect(game).toHaveProperty("mode", "locked_in");
+
+    await pool.query(`DELETE FROM games WHERE id = $1::uuid`, [inserted.rows[0]!.id]);
+  });
+
+  it("rejects invalid games.mode at the database layer", async () => {
+    if (skip) {
+      return;
+    }
+    const tag = fixtureTag();
+    await expect(
+      pool.query(
+        `INSERT INTO games (slug, title, published, mode)
+         VALUES ($1, $2, true, 'invalid_mode')`,
+        [`mode-bad-${tag}`, `Bad Mode ${tag}`],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+  });
+
+  it("serves mode on bootstrap even when lobby stats are cached", async () => {
+    if (skip) {
+      return;
+    }
+    const prevTtl = process.env.BOOTSTRAP_LOBBY_CACHE_MS;
+    process.env.BOOTSTRAP_LOBBY_CACHE_MS = "60000";
+    clearLobbyStatsCache();
+
+    const tag = fixtureTag();
+    const inserted = await pool.query<{ id: string; client_game_id: string }>(
+      `INSERT INTO games (slug, title, published, client_game_id, mode)
+       VALUES ($1, $2, true, $1, 'grinder')
+       RETURNING id::text, client_game_id`,
+      [`mode-cache-${tag}`, `Mode Cache ${tag}`],
+    );
+    const clientId = inserted.rows[0]!.client_game_id;
+
+    try {
+      await app.inject({ method: "GET", url: "/v1/bootstrap" });
+      expect(readCachedLobbyStatsByGameId()).not.toBeNull();
+
+      await pool.query(`UPDATE games SET mode = 'locked_in' WHERE id = $1::uuid`, [
+        inserted.rows[0]!.id,
+      ]);
+
+      const res = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+      const row = (
+        res.json() as { catalog: { games: { client_game_id: string; mode?: string }[] } }
+      ).catalog.games.find((g) => g.client_game_id === clientId);
+      expect(row?.mode).toBe("locked_in");
+    } finally {
+      process.env.BOOTSTRAP_LOBBY_CACHE_MS = prevTtl ?? "0";
+      clearLobbyStatsCache();
+      await pool.query(`DELETE FROM games WHERE id = $1::uuid`, [inserted.rows[0]!.id]);
+    }
   });
 
   it("in-flight lobby stats load does not repopulate cache after invalidation", async () => {
