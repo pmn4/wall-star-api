@@ -18,6 +18,8 @@
 
 `POST /v1/routines/:id/runs` uses **`client_run_id`** uniqueness per player (same pattern as `POST /v1/sets` + `client_set_id`). It is **not** on the header `Idempotency-Key` allowlist.
 
+Reusing the same `client_run_id` on the same routine with a **different** payload returns the original run (**200**, `idempotent: true`) and ignores the new payload.
+
 ## Personal bests
 
 - **Per set:** `for_time` → min `elapsed_ms`; `max_reps` → max `reps`; `streak` → max `longest_streak` (completed results only).

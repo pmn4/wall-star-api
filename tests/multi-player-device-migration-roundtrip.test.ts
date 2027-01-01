@@ -5,7 +5,14 @@ import pg from "pg";
 import { describe, expect, it } from "vitest";
 
 import { requireIntegrationDatabase } from "./integrationDb.js";
-import { runMigrations, withIsolatedDatabase } from "./migrationTestDb.js";
+import {
+  migrateDownThroughTimestamp,
+  migrateUpThroughTimestamp,
+  withIsolatedDatabase,
+} from "./migrationTestDb.js";
+
+const MULTI_PLAYER_DEVICE_MIGRATION_TS = 1735069100000;
+const PARENT_LINK_MIGRATION_TS = 1735067600000;
 
 const baseUrl = process.env.DATABASE_URL ?? "";
 
@@ -17,7 +24,7 @@ describe("multi-player device credentials migration roundtrip", () => {
     }
 
     await withIsolatedDatabase(baseUrl, async (url) => {
-      runMigrations(url, "up 1735067600000 --timestamp");
+      migrateUpThroughTimestamp(url, PARENT_LINK_MIGRATION_TS);
       const pool = new pg.Pool({ connectionString: url });
       const householdId = randomUUID();
       const playerId = randomUUID();
@@ -36,7 +43,7 @@ describe("multi-player device credentials migration roundtrip", () => {
           [householdId, playerId, tokenHash, installId],
         );
 
-        runMigrations(url, "up 1735069100000 --timestamp");
+        migrateUpThroughTimestamp(url, MULTI_PLAYER_DEVICE_MIGRATION_TS);
 
         const after = await pool.query<{ token_hash: string; revoked_at: Date | null }>(
           `SELECT token_hash, revoked_at FROM device_credentials WHERE token_hash = $1`,
@@ -57,7 +64,7 @@ describe("multi-player device credentials migration roundtrip", () => {
     }
 
     await withIsolatedDatabase(baseUrl, async (url) => {
-      runMigrations(url, "up 1735069100000 --timestamp");
+      migrateUpThroughTimestamp(url, MULTI_PLAYER_DEVICE_MIGRATION_TS);
       const pool = new pg.Pool({ connectionString: url });
       const householdId = randomUUID();
       const playerA = randomUUID();
@@ -77,7 +84,7 @@ describe("multi-player device credentials migration roundtrip", () => {
           [householdId, playerA, playerB, "a".repeat(64), "b".repeat(64), installId],
         );
 
-        expect(() => runMigrations(url, "down 1735069100000 --timestamp")).toThrow();
+        expect(() => migrateDownThroughTimestamp(url, MULTI_PLAYER_DEVICE_MIGRATION_TS)).toThrow();
       } finally {
         await pool.end();
       }
@@ -91,9 +98,9 @@ describe("multi-player device credentials migration roundtrip", () => {
     }
 
     await withIsolatedDatabase(baseUrl, async (url) => {
-      runMigrations(url, "up 1735069100000 --timestamp");
-      expect(() => runMigrations(url, "down 1735069100000 --timestamp")).not.toThrow();
-      runMigrations(url, "up 1735069100000 --timestamp");
+      migrateUpThroughTimestamp(url, MULTI_PLAYER_DEVICE_MIGRATION_TS);
+      expect(() => migrateDownThroughTimestamp(url, MULTI_PLAYER_DEVICE_MIGRATION_TS)).not.toThrow();
+      migrateUpThroughTimestamp(url, MULTI_PLAYER_DEVICE_MIGRATION_TS);
     });
   }, 180_000);
 });
