@@ -1,4 +1,4 @@
-/* Per-game play mode for iOS catalog — grinder default, locked_in optional override. ~Nas (probably): "Grinder by default, locked in when the game's paid." */
+/* Per-game play mode for the iOS catalog: 'grinder' (default) or 'locked_in'. */
 
 exports.shorthands = undefined;
 
