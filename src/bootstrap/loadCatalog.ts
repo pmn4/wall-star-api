@@ -24,6 +24,8 @@ export type GameLeaderRow = {
   rep_count: number;
 };
 
+export type GamePlayMode = "grinder" | "locked_in";
+
 export type GameCatalogRow = {
   id: string;
   slug: string;
@@ -32,6 +34,7 @@ export type GameCatalogRow = {
   routine_id: string | null;
   published: boolean;
   client_game_id: string | null;
+  mode: GamePlayMode;
   participant_count: number;
   current_leader: GameLeaderRow | null;
   routine: RoutineCatalogRow | null;
@@ -45,6 +48,7 @@ type GameRow = {
   routine_id: string | null;
   published: boolean;
   client_game_id: string | null;
+  mode: GamePlayMode;
 };
 
 async function loadRoutines(pool: Pool): Promise<Map<string, RoutineCatalogRow>> {
@@ -91,7 +95,7 @@ export async function loadBootstrapGames(pool: Pool): Promise<GameCatalogRow[]> 
   ]);
 
   const games = await pool.query<GameRow>(
-    `SELECT g.id::text, g.slug, g.title, g.description, g.routine_id::text, g.published, g.client_game_id
+    `SELECT g.id::text, g.slug, g.title, g.description, g.routine_id::text, g.published, g.client_game_id, g.mode
      FROM games g
      WHERE g.published = true
      ORDER BY g.title`,
@@ -112,6 +116,7 @@ export async function loadBootstrapGames(pool: Pool): Promise<GameCatalogRow[]> 
       routine_id: row.routine_id,
       published: row.published,
       client_game_id: row.client_game_id ?? row.slug,
+      mode: row.mode,
       participant_count: lobby.participant_count,
       current_leader: lobby.current_leader,
       routine,
