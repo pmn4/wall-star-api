@@ -1,4 +1,4 @@
-/* Private challenge/team groups, community invites, and parent approval types. ~Nas (probably): "One migration, whole squad formation." */
+/* Private challenge/team groups, community invites, and parent approval types. */
 
 exports.shorthands = undefined;
 

@@ -11,6 +11,7 @@ import {
 } from "../internal/privacy/consentSecrets.js";
 import { ConsentMethod } from "../internal/privacy/parentConsent.js";
 import { getPool } from "../src/db.js";
+import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { insertParentWithWspToken } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
@@ -67,6 +68,14 @@ describe("private groups, invites, and parent approval (integration)", () => {
       household_id: string;
       parent_approval_request_id: string | null;
     };
+  }
+
+  function expectNoSensitiveGroupFields(payload: unknown): void {
+    expectNoPrivateIdentityFields(payload);
+    const text = JSON.stringify(payload);
+    expect(text).not.toMatch(/is_under_13/);
+    expect(text).not.toMatch(/parent_account/);
+    expect(text).not.toMatch(/"parent_id"/);
   }
 
   async function createChallenge(teenToken: string, name: string) {
@@ -421,5 +430,267 @@ describe("private groups, invites, and parent approval (integration)", () => {
     });
     expect(approve.statusCode).toBe(403);
     expect(approve.json().code).toBe("parent_consent_required");
+  });
+
+  it("redeem with unknown code returns 404", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const teen = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${teen.device_token}` },
+      payload: { code: "NOTAREAL" },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().code).toBe("not_found");
+  });
+
+  it("member who left private group gets 403 on POST community invites", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Left Mem Squad");
+    const code = (
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${communityId}/invites`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      })
+    ).json().invite.code as string;
+    const member = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const joined = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${member.device_token}` },
+      payload: { code },
+    });
+    expect(joined.statusCode).toBe(200);
+    await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/leave`,
+      headers: { authorization: `Bearer ${member.device_token}` },
+    });
+    const blocked = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/invites`,
+      headers: { authorization: `Bearer ${member.device_token}` },
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect(blocked.json().code).toBe("forbidden");
+  });
+
+  it("direct join on private group returns 403 and GET detail returns 404 for non-members", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Hidden Squad");
+    const outsider = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const join = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/join`,
+      headers: { authorization: `Bearer ${outsider.device_token}` },
+    });
+    expect(join.statusCode).toBe(403);
+    expect(join.json().code).toBe("forbidden");
+    const detail = await app.inject({
+      method: "GET",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${outsider.device_token}` },
+    });
+    expect(detail.statusCode).toBe(404);
+  });
+
+  it("private group absent from GET communities and bootstrap communities catalog", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Secret Squad");
+    const publicList = await app.inject({ method: "GET", url: "/v1/communities" });
+    const ids = (publicList.json().communities as { id: string }[]).map((c) => c.id);
+    expect(ids).not.toContain(communityId);
+    const boot = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+    const bootIds = (boot.json().catalog.communities as { id: string }[]).map((c) => c.id);
+    expect(bootIds).not.toContain(communityId);
+    void owner;
+  });
+
+  it("GET approval-requests for another players request returns 404", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const kid = await claimKid(`Theo ${randomUUID().slice(0, 4)}`);
+    const pending = await app.inject({
+      method: "POST",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: { kind: "challenge", name: "Other Kid", game_ids: [SEED_GAME] },
+    });
+    expect(pending.statusCode).toBe(202);
+    const approvalId = pending.json().approval_request_id as string;
+    const other = await claimTeen(`Peer ${randomUUID().slice(0, 4)}`);
+    const res = await app.inject({
+      method: "GET",
+      url: `/v1/approval-requests/${approvalId}`,
+      headers: { authorization: `Bearer ${other.device_token}` },
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it("after deny mine=true shows denied with decided_at and no membership row", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Deny Squad");
+    const code = (
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${communityId}/invites`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      })
+    ).json().invite.code as string;
+    const kid = await claimKid(`Theo ${randomUUID().slice(0, 4)}`);
+    await pool.query(
+      `UPDATE parent_accounts SET consent_method = $2, consent_verified_at = now() WHERE household_id = $1::uuid`,
+      [kid.household_id, ConsentMethod.emailPlus],
+    );
+    const pending = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: { code },
+    });
+    const approvalId = pending.json().approval_request_id as string;
+    const parent = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
+    await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${approvalId}/deny`,
+      headers: { authorization: `Bearer ${parent.parentToken}` },
+    });
+    const mine = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+    });
+    const row = (mine.json().requests as { approval_request_id: string; status: string; decided_at: string | null }[]).find(
+      (r) => r.approval_request_id === approvalId,
+    );
+    expect(row?.status).toBe("denied");
+    expect(row?.decided_at).toBeTruthy();
+    const membership = await pool.query(
+      `SELECT 1 FROM community_memberships
+       WHERE community_id = $1::uuid AND player_profile_id = $2::uuid AND left_at IS NULL`,
+      [communityId, kid.player_profile_id],
+    );
+    expect(membership.rowCount ?? 0).toBe(0);
+  });
+
+  it("re-redeem as existing member is idempotent without incrementing use_count", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Idem Squad");
+    const code = (
+      await app.inject({
+        method: "POST",
+        url: `/v1/communities/${communityId}/invites`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      })
+    ).json().invite.code as string;
+    const member = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${member.device_token}` },
+      payload: { code },
+    });
+    expect(first.statusCode).toBe(200);
+    const useAfterFirst = await pool.query<{ use_count: number }>(
+      `SELECT use_count FROM invites WHERE UPPER(code) = UPPER($1)`,
+      [code],
+    );
+    const count1 = useAfterFirst.rows[0]?.use_count ?? 0;
+    const second = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${member.device_token}` },
+      payload: { code },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json().status).toBe("member");
+    const useAfterSecond = await pool.query<{ use_count: number }>(
+      `SELECT use_count FROM invites WHERE UPPER(code) = UPPER($1)`,
+      [code],
+    );
+    expect(useAfterSecond.rows[0]?.use_count).toBe(count1);
+    const rows = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM community_memberships
+       WHERE community_id = $1::uuid AND player_profile_id = $2::uuid`,
+      [communityId, member.player_profile_id],
+    );
+    expect(rows.rows[0]?.n).toBe(1);
+  });
+
+  it("create redeem mine and approval-requests responses omit private identity fields", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const teen = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const create = await app.inject({
+      method: "POST",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${teen.device_token}` },
+      payload: { kind: "challenge", name: "Safe Squad", game_ids: [SEED_GAME] },
+    });
+    expectNoSensitiveGroupFields(create.json());
+    const communityId = create.json().community.id as string;
+    const inviteRes = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/invites`,
+      headers: { authorization: `Bearer ${teen.device_token}` },
+    });
+    const code = inviteRes.json().invite.code as string;
+    const member = await claimTeen(`Jamie ${randomUUID().slice(0, 4)}`);
+    const redeem = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${member.device_token}` },
+      payload: { code },
+    });
+    expectNoSensitiveGroupFields(redeem.json());
+    const mine = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${member.device_token}` },
+    });
+    expectNoSensitiveGroupFields(mine.json());
+    const kid = await claimKid(`Kid ${randomUUID().slice(0, 4)}`);
+    const pending = await app.inject({
+      method: "POST",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+      payload: { kind: "challenge", name: "Kid Pending", game_ids: [SEED_GAME] },
+    });
+    const approvalId = pending.json().approval_request_id as string;
+    const approvalGet = await app.inject({
+      method: "GET",
+      url: `/v1/approval-requests/${approvalId}`,
+      headers: { authorization: `Bearer ${kid.device_token}` },
+    });
+    expectNoSensitiveGroupFields(approvalGet.json());
   });
 });
