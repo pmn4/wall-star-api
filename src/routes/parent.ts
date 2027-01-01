@@ -12,6 +12,12 @@ import {
 import { ConsentMethod } from "../../internal/privacy/parentConsent.js";
 import { isParentSelfLinkExchangeEnabled } from "../config/allowUnverifiedU13Consent.js";
 import { parentSessionRateLimitByIp } from "../middleware/publicRateLimit.js";
+import {
+  executeGroupCreateApproval,
+  executeGroupJoinApproval,
+  REQUEST_TYPE_GROUP_CREATE,
+  REQUEST_TYPE_GROUP_JOIN,
+} from "../communities/parentGroupApproval.js";
 import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
 import { awardBadgesForPostedSet } from "../badges/awardBadges.js";
 import { ensureFeedEventForPostedSet } from "../feed/writeFeedEvent.js";
@@ -216,8 +222,11 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         household_id: string;
         player_profile_id: string;
         status: string;
+        request_type: string;
+        payload: Record<string, unknown>;
       }>(
-        `SELECT id::text, household_id::text, player_profile_id::text, status::text
+        `SELECT id::text, household_id::text, player_profile_id::text, status::text,
+                request_type, payload
          FROM parent_approval_requests
          WHERE id = $1::uuid
          FOR UPDATE`,
@@ -237,6 +246,84 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
       if (row.status !== "pending") {
         await client.query("ROLLBACK");
         void reply.status(409).send(errorBody(ApiErrorCode.conflict, "Approval request is not pending"));
+        return;
+      }
+
+      if (row.request_type === REQUEST_TYPE_GROUP_CREATE) {
+        const created = await executeGroupCreateApproval(client, {
+          ...row,
+          payload: row.payload as Parameters<typeof executeGroupCreateApproval>[1]["payload"],
+        });
+        if ("error" in created) {
+          await client.query("ROLLBACK");
+          if (created.error === "consent") {
+            void reply
+              .status(403)
+              .send(
+                errorBody(
+                  ApiErrorCode.parentConsentRequired,
+                  "Verifiable parental consent is required before approving this group",
+                ),
+              );
+            return;
+          }
+          void reply.status(409).send(errorBody(ApiErrorCode.conflict, "Could not create group from approval"));
+          return;
+        }
+        await client.query(
+          `UPDATE parent_approval_requests
+           SET status = 'approved', resolved_at = now()
+           WHERE id = $1::uuid`,
+          [approvalId],
+        );
+        await client.query("COMMIT");
+        void reply.send({
+          id: row.id,
+          status: "approved",
+          community_id: created.communityId,
+        });
+        return;
+      }
+
+      if (row.request_type === REQUEST_TYPE_GROUP_JOIN) {
+        const joined = await executeGroupJoinApproval(client, {
+          ...row,
+          payload: row.payload as Parameters<typeof executeGroupJoinApproval>[1]["payload"],
+        });
+        if ("error" in joined) {
+          await client.query("ROLLBACK");
+          if (joined.error === "consent") {
+            void reply
+              .status(403)
+              .send(
+                errorBody(
+                  ApiErrorCode.parentConsentRequired,
+                  "Verifiable parental consent is required before approving this join",
+                ),
+              );
+            return;
+          }
+          if (joined.error === "invite_expired") {
+            void reply
+              .status(410)
+              .send(errorBody(ApiErrorCode.inviteExpired, "This invite link has expired."));
+            return;
+          }
+          void reply.status(409).send(errorBody(ApiErrorCode.conflict, "Could not complete join from approval"));
+          return;
+        }
+        await client.query(
+          `UPDATE parent_approval_requests
+           SET status = 'approved', resolved_at = now()
+           WHERE id = $1::uuid`,
+          [approvalId],
+        );
+        await client.query("COMMIT");
+        void reply.send({
+          id: row.id,
+          status: "approved",
+          community_id: joined.communityId,
+        });
         return;
       }
 
@@ -298,5 +385,62 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
     } finally {
       client.release();
     }
+  });
+
+  app.post("/v1/parent/approvals/:requestId/deny", async (request, reply) => {
+    if (!isStubParentApproveEnabled()) {
+      void reply
+        .status(501)
+        .send(errorBody(ApiErrorCode.notImplemented, "Parent approval not available in production"));
+      return;
+    }
+
+    let principal;
+    try {
+      principal = await requireParentPrincipal(request, reply);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+        return;
+      }
+      throw err;
+    }
+
+    const { requestId } = request.params as { requestId: string };
+    const approvalId = parseApprovalRequestId(requestId);
+    if (!approvalId) {
+      void reply.status(400).send(errorBody(ApiErrorCode.validation, "requestId must be a UUID"));
+      return;
+    }
+
+    const pool = getPool();
+    const updated = await pool.query<{ id: string; request_type: string }>(
+      `UPDATE parent_approval_requests
+       SET status = 'denied', resolved_at = now()
+       WHERE id = $1::uuid
+         AND household_id = $2::uuid
+         AND status = 'pending'
+       RETURNING id::text, request_type`,
+      [approvalId, principal.householdId],
+    );
+    const row = updated.rows[0];
+    if (!row) {
+      const existing = await pool.query<{ household_id: string; status: string }>(
+        `SELECT household_id::text, status::text FROM parent_approval_requests WHERE id = $1::uuid`,
+        [approvalId],
+      );
+      const ex = existing.rows[0];
+      if (!ex) {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Approval request not found"));
+        return;
+      }
+      if (ex.household_id !== principal.householdId) {
+        void reply.status(403).send(errorBody(ApiErrorCode.forbidden, "Approval request not in your household"));
+        return;
+      }
+      void reply.status(409).send(errorBody(ApiErrorCode.conflict, "Approval request is not pending"));
+      return;
+    }
+    void reply.send({ id: row.id, status: "denied", request_type: row.request_type });
   });
 }

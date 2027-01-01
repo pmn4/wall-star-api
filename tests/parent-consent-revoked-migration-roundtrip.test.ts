@@ -55,7 +55,7 @@ describe("parent consent revoked migration roundtrip", () => {
 
       migrateDownThroughTimestamp(url, PARENT_CONSENT_REVOKED_MIGRATION_TS);
 
-       const poolAfter = new pg.Pool({ connectionString: url });
+      const poolAfter = new pg.Pool({ connectionString: url });
       try {
         const method = await poolAfter.query<{ consent_method: string }>(
           `SELECT consent_method FROM parent_accounts WHERE household_id = $1::uuid LIMIT 1`,

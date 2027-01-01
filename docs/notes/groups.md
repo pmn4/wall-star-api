@@ -1,0 +1,37 @@
+# Private challenge and team groups
+
+## Model
+
+- `communities.kind`: `standard` (seed squads), `challenge` (player-owned private group), `team` (coach-owned private group).
+- `communities.visibility`: `public` (default, unchanged behavior) or `private` (invite-only join).
+- Challenge owner: `owner_player_profile_id` + membership `role=owner`.
+- Team coach: `coach_parent_account_id` (no player membership required); coach creates invites with `wsp_`.
+
+## Create
+
+- **Challenge (`wst_`):** `POST /v1/communities` with `{ kind: "challenge", name, game_ids: [>=1 published id/slug] }`. Name uses `validatePrivateGroupName`. Under-13 → `202` `pending_parent_approval` (no row until parent approves). Else `201` `{ community: { id, kind, name, visibility: "private", role: "owner" } }`.
+- **Team (`wsp_` only):** Same body with `kind: "team"`. Requires confirmed parent consent request with Apple Declared Age Range `18+` on the parent account (`403` `adult_signal_required` if missing). `201` with `role: "coach"`.
+
+## Invites and redeem
+
+- **Create invite:** `POST /v1/communities/:id/invites` by owner or coach. `purpose=community`, default `max_uses=100`, `expires_at` +30 days. Response includes `url` built from `COMMUNITY_INVITE_URL_BASE` (default `https://wallstar.app/invite`).
+- **Redeem:** `POST /v1/invites/redeem` `{ code }` with `wst_`. Household codes stay on `POST /v1/onboarding/claim` only (`purpose=household`). A `purpose=community` code on claim returns **400** `invite_wrong_purpose` and must use redeem instead.
+- **List:** `GET /v1/invites` returns `purpose=household` rows only.
+- Under-13 redeem → `202` pending approval; else `200` `{ community_id, status: "member" }`. Already member → `200` idempotent. Expired / inviter ineligible / exhausted → `410` `invite_expired`.
+
+## Parent approval
+
+- `request_type`: `group_create`, `group_join`. Approve creates community or membership; deny sets `status=denied` with no side effects. Consent re-checked at approve via `canPublishForPlayer`.
+- **`group_join` approve:** Re-locks the invite, re-checks expiry/max uses and inviter eligibility. On failure returns **410** `invite_expired`; the approval row stays **`pending`** (no membership). `use_count` increments only when under `max_uses`.
+- **Visibility:** `GET /v1/communities?mine=true` returns `{ communities, requests }`; `GET /v1/approval-requests/:id` returns `{ approval_request_id, status }` for the caller only.
+
+## Privacy and revoke
+
+- Private groups are omitted from anonymous list/detail unless the viewer is an active member.
+- `POST /v1/parent/consent/revoke` sets `left_at` on all under-13 memberships in private `challenge`/`team` groups for that household (same transaction lock order as other revoke side effects).
+
+## Follow-ups
+
+- Owner transfer or `DELETE /v1/communities/:id` for owners who want to leave without deleting players’ history.
+- Parent (`wsp_`) read path for coach-owned teams (`GET` detail / `?mine=true`) when the coach UI needs it.
+- Rolling back migration `1735068100000` drops `visibility`; private groups would appear in public catalog until code is redeployed — only relevant for manual DB rollback.

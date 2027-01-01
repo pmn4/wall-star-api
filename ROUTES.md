@@ -23,19 +23,23 @@ OpenAPI UI: `GET /docs` when the server is running.
 | GET | `/v1/invites` | **Implemented** — device token; household invites |
 | POST | `/v1/invites` | **Implemented** — device token; server-generated code |
 | GET | `/v1/invites/resolve/:code` | **Implemented** — public invite lookup |
+| POST | `/v1/invites/redeem` | **Implemented** — device token; join private group via `purpose=community` code |
 | POST | `/v1/invites/:id/retry` | **Implemented** — refresh failed invite |
 | POST | `/v1/onboarding/claim` | **Implemented** — household + player + device token |
 | POST | `/v1/households` | Stub |
 | GET | `/v1/households/me` | Stub |
 | GET | `/v1/parent/approvals` | Stub + **parent guard** |
 | POST | `/v1/parent/approvals/:requestId/approve` | **Implemented** — publishes held sets |
-| POST | `/v1/parent/approvals/:requestId/deny` | Stub |
+| POST | `/v1/parent/approvals/:requestId/deny` | **Implemented** (dev/test stub) — `denied`; no membership/community created |
 | GET | `/v1/parent/settings` | **Implemented** — parent bearer; `{ leaderboard_opt_in }` |
 | PATCH | `/v1/parent/settings` | **Implemented** — household opt-in + all players `show_on_leaderboard`; see `docs/notes/parent-settings.md` |
-| GET | `/v1/communities` | **Implemented** — public squad list; `visible_member_count` + `current_leader` use leaderboard privacy rules |
-| GET | `/v1/communities/:communityId` | **Implemented** — public detail + alias-only `members[]` |
-| POST | `/v1/communities/:communityId/join` | **Implemented** — device token; idempotent `200` |
-| POST | `/v1/communities/:communityId/leave` | **Implemented** — device token; idempotent `200` (`status`: `left` \| `not_a_member`) |
+| POST | `/v1/communities` | **Implemented** — `wst_` challenge create or `wsp_` team create; see `docs/notes/groups.md` |
+| GET | `/v1/communities` | **Implemented** — public squads (`visibility=public`); `?mine=true` + `wst_` returns owned/joined private groups + approval requests |
+| GET | `/v1/communities/:communityId` | **Implemented** — public detail + alias-only `members[]`; private groups 404 unless member |
+| POST | `/v1/communities/:communityId/invites` | **Implemented** — owner (`wst_`) or coach (`wsp_`); not header-idempotent |
+| POST | `/v1/communities/:communityId/join` | **Implemented** — device token; idempotent `200`; private groups `403` (invite only) |
+| POST | `/v1/communities/:communityId/leave` | **Implemented** — device token; idempotent `200`; owner `409` `owner_must_transfer_or_delete` |
+| GET | `/v1/approval-requests/:id` | **Implemented** — device token; caller’s own group approval status |
 | GET | `/v1/feed` | **Implemented** — public; posted sets only; alias-only names; paginated (`limit`/`offset`; optional `game_id` or `community_id`) |
 | POST | `/v1/feed/:eventId/reactions` | **Implemented** — device token; canned `reaction_key` only; header idempotency allowlisted |
 | GET | `/v1/badges` | Stub |
@@ -62,6 +66,8 @@ Per client IP via `@fastify/rate-limit` (defaults overridable by env):
 |--------|----------------|-----|
 | `GET /v1/bootstrap`, `GET /v1/games/:gameId`, `GET /v1/games/:gameId/leaderboard`, `GET /v1/communities`, `GET /v1/communities/:communityId`, `GET /v1/feed` | 120 / 1 minute | `PUBLIC_READ_RATE_LIMIT_MAX`, `PUBLIC_READ_RATE_LIMIT_WINDOW` |
 | `POST /v1/onboarding/claim` | 30 / 1 minute | `ONBOARDING_CLAIM_RATE_LIMIT_MAX`, `ONBOARDING_CLAIM_RATE_LIMIT_WINDOW` |
+
+`POST /v1/onboarding/claim` with a `purpose=community` invite code returns **400** `invite_wrong_purpose` (use `POST /v1/invites/redeem` instead).
 | `POST /v1/communities/:communityId/join`, `POST /v1/communities/:communityId/leave` | 60 / 1 minute | `COMMUNITY_MUTATION_RATE_LIMIT_MAX`, `COMMUNITY_MUTATION_RATE_LIMIT_WINDOW` |
 | `POST /v1/invites` | 20 / 1 minute (IP) and 10 / 1 minute (device token) | `INVITE_CREATE_RATE_LIMIT_*`, `INVITE_CREATE_DEVICE_RATE_LIMIT_*` |
-| `GET /v1/invites/resolve/:code`, `POST /v1/invites/:id/retry` | 120 / 1 minute (IP) | `INVITE_PUBLIC_READ_RATE_LIMIT_MAX`, `INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW` |
+| `GET /v1/invites/resolve/:code`, `POST /v1/invites/:id/retry`, `POST /v1/invites/redeem` | 120 / 1 minute (IP) | `INVITE_PUBLIC_READ_RATE_LIMIT_MAX`, `INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW` |

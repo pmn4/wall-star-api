@@ -18,6 +18,7 @@ import { ConsentMethod } from "../../internal/privacy/parentConsent.js";
 import { requireParentPrincipal } from "../../internal/privacy/parentRouteGuard.js";
 import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
 import { clearLeaderboardOptInForParentAccount } from "./parentSettingsRoutes.js";
+import { endUnder13PrivateGroupMembershipsForHousehold } from "../../internal/privacy/revokePrivateMemberships.js";
 import { clearPrivateGroupNamesForParentAccount } from "./privateGroupNameRoutes.js";
 import { parentConsentStartParentRateLimitPreHandler } from "../middleware/parentConsentRateLimit.js";
 import { parentConsentStartRateLimitByIp } from "../middleware/publicRateLimit.js";
@@ -409,6 +410,14 @@ export function registerParentConsentRoutes(
         );
         // Lock order: parent_settings before player_profiles (matches PATCH /v1/parent/settings).
         await clearLeaderboardOptInForParentAccount(client, row.parent_account_id);
+        const householdRes = await client.query<{ household_id: string }>(
+          `SELECT household_id::text FROM parent_accounts WHERE id = $1::uuid`,
+          [row.parent_account_id],
+        );
+        const householdId = householdRes.rows[0]?.household_id;
+        if (householdId) {
+          await endUnder13PrivateGroupMembershipsForHousehold(client, householdId);
+        }
         await clearPrivateGroupNamesForParentAccount(client, row.parent_account_id);
       }
 

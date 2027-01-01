@@ -304,11 +304,12 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
           if (inviteCode) {
             const inviteRow = await client.query<{
               household_id: string;
+              purpose: string;
               expires_at: Date | null;
               max_uses: number | null;
               use_count: number;
             }>(
-              `SELECT household_id::text, expires_at, max_uses, use_count
+              `SELECT household_id::text, purpose, expires_at, max_uses, use_count
                FROM invites WHERE UPPER(code) = UPPER($1)
                LIMIT 1
                FOR UPDATE`,
@@ -316,6 +317,18 @@ export async function registerOnboardingRoutes(app: FastifyInstance): Promise<vo
             );
             const invite = inviteRow.rows[0];
             if (invite) {
+              if (invite.purpose === "community") {
+                await client.query("ROLLBACK");
+                void reply
+                  .status(400)
+                  .send(
+                    errorBody(
+                      ApiErrorCode.inviteWrongPurpose,
+                      "This invite is for a private group; redeem it with POST /v1/invites/redeem",
+                    ),
+                  );
+                return;
+              }
               if (isInviteUnavailable(invite)) {
                 await client.query("ROLLBACK");
                 void reply.status(410).send(errorBody(ApiErrorCode.inviteExpired, "Invite is no longer available"));
