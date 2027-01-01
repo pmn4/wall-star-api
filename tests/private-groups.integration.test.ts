@@ -17,6 +17,17 @@ import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME = "game-team-wed";
 
+async function createIsolatedPublishedGame(pool: Pool): Promise<string> {
+  const gameId = randomUUID();
+  const clientRef = `grp-game-${gameId.slice(0, 8)}`;
+  await pool.query(
+    `INSERT INTO games (id, slug, title, published, client_game_id)
+     VALUES ($1::uuid, $2, $3, true, $2)`,
+    [gameId, clientRef, `Group fixture ${clientRef}`],
+  );
+  return clientRef;
+}
+
 async function insertAdultSignal(pool: Pool, parentAccountId: string, householdId: string): Promise<void> {
   await pool.query(
     `INSERT INTO parent_consent_requests (
@@ -749,11 +760,12 @@ describe("private groups, invites, and parent approval (integration)", () => {
       url: `/v1/communities/${communityId}/invites`,
       headers: { authorization: `Bearer ${owner.device_token}` },
     });
+    const isolatedGame = await createIsolatedPublishedGame(pool);
     const householdInvite = await app.inject({
       method: "POST",
       url: "/v1/invites",
       headers: { authorization: `Bearer ${owner.device_token}` },
-      payload: { game_id: SEED_GAME },
+      payload: { game_id: isolatedGame },
     });
     expect(householdInvite.statusCode).toBe(201);
     const householdId = householdInvite.json().invite.id as string;
@@ -789,18 +801,24 @@ describe("private groups, invites, and parent approval (integration)", () => {
     const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
     const privateName = "Secret Squad Name";
     const communityId = await createChallenge(owner.device_token, privateName);
+    const isolatedGame = await createIsolatedPublishedGame(pool);
+    await pool.query(
+      `INSERT INTO community_games (community_id, game_id)
+       SELECT $1::uuid, id FROM games WHERE client_game_id = $2 LIMIT 1`,
+      [communityId, isolatedGame],
+    );
     const created = await app.inject({
       method: "POST",
       url: "/v1/invites",
       headers: { authorization: `Bearer ${owner.device_token}` },
-      payload: { game_id: SEED_GAME, community_id: communityId },
+      payload: { game_id: isolatedGame, community_id: communityId },
     });
     expect(created.statusCode).toBe(403);
     const ok = await app.inject({
       method: "POST",
       url: "/v1/invites",
       headers: { authorization: `Bearer ${owner.device_token}` },
-      payload: { game_id: SEED_GAME },
+      payload: { game_id: isolatedGame },
     });
     expect(ok.statusCode).toBe(201);
     const row = await pool.query<{ community_id: string | null }>(
