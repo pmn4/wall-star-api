@@ -728,7 +728,7 @@ describe("multi-player device household routes (integration)", () => {
     const replay = await app.inject({
       method: "POST",
       url: "/v1/onboarding/claim",
-      headers: { authorization: `Bearer ${attackerBody.device_token}` },
+      headers: { authorization: `Bearer ${planted.token}` },
       payload: {
         display_name: "AttackerReplay",
         age_band: "teen",
@@ -744,6 +744,105 @@ describe("multi-player device household routes (integration)", () => {
 
     const victimSet = await postSet(victimBody.device_token, victimBody.player_profile_id, 12);
     expect(victimSet.statusCode).toBe(201);
+  });
+
+  it("claim row household wins over foreign planted credential for parent add-player and mint", async () => {
+    if (skip) {
+      return;
+    }
+    const victimInstall = randomUUID();
+    const victim = await claimOnInstall(VICTIM_SECRET_NAME, "teen", victimInstall);
+    const victimBody = victim.json() as {
+      device_token: string;
+      player_profile_id: string;
+      household_id: string;
+    };
+
+    const attackerInstall = randomUUID();
+    const attacker = await claimOnInstall(THEO_NAME, "teen", attackerInstall);
+    const attackerBody = attacker.json() as {
+      player_profile_id: string;
+      household_id: string;
+    };
+
+    const planted = mintDeviceToken();
+    await pool.query(
+      `INSERT INTO device_credentials (household_id, player_profile_id, token_hash, device_install_id)
+       VALUES ($1::uuid, $2::uuid, $3, $4::uuid)`,
+      [attackerBody.household_id, attackerBody.player_profile_id, planted.tokenHash, victimInstall],
+    );
+
+    const { parentToken: attackerParent } = await insertParentWithWspToken(pool, attackerBody.household_id);
+    const addBlocked = await app.inject({
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${attackerParent}` },
+      payload: {
+        display_name: MIA_NAME,
+        age_band: "teen",
+        device_install_id: victimInstall,
+      },
+    });
+    expect(addBlocked.statusCode).toBe(403);
+    expect((addBlocked.json() as { code: string }).code).toBe("forbidden");
+
+    const mintBlocked = await app.inject({
+      method: "POST",
+      url: `/v1/households/me/players/${attackerBody.player_profile_id}/token`,
+      headers: { authorization: `Bearer ${attackerParent}` },
+      payload: { device_install_id: victimInstall },
+    });
+    expect(mintBlocked.statusCode).toBe(403);
+
+    const { parentToken: victimParent } = await insertParentWithWspToken(pool, victimBody.household_id);
+    const victimMint = await app.inject({
+      method: "POST",
+      url: `/v1/households/me/players/${victimBody.player_profile_id}/token`,
+      headers: { authorization: `Bearer ${victimParent}` },
+      payload: { device_install_id: victimInstall },
+    });
+    expect(victimMint.statusCode).toBe(201);
+    expect(typeof (victimMint.json() as { device_token: string }).device_token).toBe("string");
+
+    const victimSet = await postSet(victimBody.device_token, victimBody.player_profile_id, 7);
+    expect(victimSet.statusCode).toBe(201);
+  });
+
+  it("parent add-player allowed when install has credential only and no claim row", async () => {
+    if (skip) {
+      return;
+    }
+    const hostInstall = randomUUID();
+    const host = await claimOnInstall(THEO_NAME, "teen", hostInstall);
+    const hostBody = host.json() as { household_id: string; player_profile_id: string };
+
+    const credentialOnlyInstall = randomUUID();
+    const orphanCred = mintDeviceToken();
+    await pool.query(
+      `INSERT INTO device_credentials (household_id, player_profile_id, token_hash, device_install_id)
+       VALUES ($1::uuid, $2::uuid, $3, $4::uuid)`,
+      [hostBody.household_id, hostBody.player_profile_id, orphanCred.tokenHash, credentialOnlyInstall],
+    );
+
+    const claimCount = await pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM device_install_claims WHERE device_install_id = $1::uuid`,
+      [credentialOnlyInstall],
+    );
+    expect(Number(claimCount.rows[0]?.count ?? "0")).toBe(0);
+
+    const { parentToken } = await insertParentWithWspToken(pool, hostBody.household_id);
+    const add = await app.inject({
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${parentToken}` },
+      payload: {
+        display_name: MIA_NAME,
+        age_band: "teen",
+        device_install_id: credentialOnlyInstall,
+      },
+    });
+    expect(add.statusCode).toBe(201);
+    expect(typeof (add.json() as { device_token: string }).device_token).toBe("string");
   });
 
   it("cross-household list does not leak other household players", async () => {

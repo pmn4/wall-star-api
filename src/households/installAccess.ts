@@ -15,27 +15,34 @@ export async function lockDeviceInstallClaimsForShare(
   );
 }
 
-/** Install is tied to a household via claim row or any active credential on that install. */
+/**
+ * When a claim row exists for the install, only that household owns the install.
+ * Without a claim row, an active credential on the install for the household suffices.
+ */
 export async function deviceInstallBelongsToHousehold(
   db: DbQueryable,
   deviceUuid: string,
   householdId: string,
 ): Promise<boolean> {
-  const res = await db.query<{ ok: number }>(
-    `SELECT 1 AS ok
-     WHERE EXISTS (
-       SELECT 1 FROM device_install_claims
-       WHERE device_install_id = $1::uuid AND household_id = $2::uuid
-     ) OR EXISTS (
-       SELECT 1 FROM device_credentials
-       WHERE device_install_id = $1::uuid
-         AND household_id = $2::uuid
-         AND revoked_at IS NULL
-     )
+  const claimRes = await db.query<{ household_id: string }>(
+    `SELECT household_id::text FROM device_install_claims
+     WHERE device_install_id = $1::uuid
+     LIMIT 1`,
+    [deviceUuid],
+  );
+  const claimHouseholdId = claimRes.rows[0]?.household_id;
+  if (claimHouseholdId !== undefined) {
+    return claimHouseholdId === householdId;
+  }
+  const credRes = await db.query<{ ok: number }>(
+    `SELECT 1 AS ok FROM device_credentials
+     WHERE device_install_id = $1::uuid
+       AND household_id = $2::uuid
+       AND revoked_at IS NULL
      LIMIT 1`,
     [deviceUuid, householdId],
   );
-  return (res.rowCount ?? 0) > 0;
+  return (credRes.rowCount ?? 0) > 0;
 }
 
 export async function loadCredentialBoundInstall(
