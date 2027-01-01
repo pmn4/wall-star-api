@@ -247,8 +247,12 @@ describe("community join and invite-create privacy (integration)", () => {
     await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: true });
     const withConsent = await createInvite(kid.device_token, { game_id: gameRef });
     expect(withConsent.statusCode).toBe(201);
-    const row = withConsent.json() as { invite: { community_id: string | null } };
-    expect(row.invite.community_id).toBeNull();
+    const inviteId = (withConsent.json() as { invite: { id: string } }).invite.id;
+    const stored = await pool.query<{ community_id: string | null }>(
+      `SELECT community_id::text FROM invites WHERE id = $1::uuid`,
+      [inviteId],
+    );
+    expect(stored.rows[0]?.community_id ?? null).toBeNull();
   });
 
   it("under-13 without VPC can still leave a community", async () => {
