@@ -23,9 +23,9 @@ OpenAPI UI: `GET /docs` when the server is running.
 | POST | `/v1/onboarding/claim` | **Implemented** — household + player + device token |
 | POST | `/v1/households` | Stub |
 | GET | `/v1/households/me` | Stub |
-| GET | `/v1/parent/approvals` | Stub + **parent guard** |
-| POST | `/v1/parent/approvals/:requestId/approve` | **Implemented** — publishes held sets |
-| POST | `/v1/parent/approvals/:requestId/deny` | **Implemented** (dev/test stub) — `denied`; no membership/community created |
+| GET | `/v1/parent/approvals` | **Implemented** — `wsp_`; household-scoped list (`docs/notes/parent-approvals.md`) |
+| POST | `/v1/parent/approvals/:requestId/approve` | **Implemented** — `wsp_`; publishes held sets / creates group / joins group |
+| POST | `/v1/parent/approvals/:requestId/deny` | **Implemented** — `wsp_`; `denied`; no membership/community created |
 | GET | `/v1/parent/settings` | **Implemented** — parent bearer; `{ leaderboard_opt_in }` |
 | PATCH | `/v1/parent/settings` | **Implemented** — household opt-in + all players `show_on_leaderboard`; see `docs/notes/parent-settings.md` |
 | POST | `/v1/communities` | **Implemented** — `wst_` challenge create or `wsp_` team create; see `docs/notes/groups.md` |
@@ -61,8 +61,8 @@ Per client IP via `@fastify/rate-limit` (defaults overridable by env):
 |--------|----------------|-----|
 | `GET /v1/bootstrap`, `GET /v1/games/:gameId`, `GET /v1/games/:gameId/leaderboard`, `GET /v1/communities`, `GET /v1/communities/:communityId`, `GET /v1/feed` | 120 / 1 minute | `PUBLIC_READ_RATE_LIMIT_MAX`, `PUBLIC_READ_RATE_LIMIT_WINDOW` |
 | `POST /v1/onboarding/claim` | 30 / 1 minute | `ONBOARDING_CLAIM_RATE_LIMIT_MAX`, `ONBOARDING_CLAIM_RATE_LIMIT_WINDOW` |
-
-`POST /v1/onboarding/claim` with a `purpose=community` invite code returns **400** `invite_wrong_purpose` (use `POST /v1/invites/redeem` instead).
 | `POST /v1/communities/:communityId/join`, `POST /v1/communities/:communityId/leave` | 60 / 1 minute | `COMMUNITY_MUTATION_RATE_LIMIT_MAX`, `COMMUNITY_MUTATION_RATE_LIMIT_WINDOW` |
 | `POST /v1/invites` | 20 / 1 minute (IP) and 10 / 1 minute (device token) | `INVITE_CREATE_RATE_LIMIT_*`, `INVITE_CREATE_DEVICE_RATE_LIMIT_*` |
 | `GET /v1/invites/resolve/:code`, `POST /v1/invites/:id/retry`, `POST /v1/invites/redeem` | 120 / 1 minute (IP) | `INVITE_PUBLIC_READ_RATE_LIMIT_MAX`, `INVITE_PUBLIC_READ_RATE_LIMIT_WINDOW` |
+
+`POST /v1/onboarding/claim` with a `purpose=community` invite code returns **400** `invite_wrong_purpose` (use `POST /v1/invites/redeem` instead).

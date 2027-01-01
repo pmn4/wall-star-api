@@ -452,7 +452,7 @@ describe("header idempotency cache (integration)", () => {
       return insertParentAccountFixture(getPool(), householdId);
     }
 
-    it("does not write cache rows; replay without auth returns 401; foreign parent gets 403", async () => {
+    it("does not write cache rows; replay without auth returns 401; foreign parent gets 404", async () => {
       if (skip) {
         return;
       }
@@ -492,7 +492,7 @@ describe("header idempotency cache (integration)", () => {
         url: `/v1/parent/approvals/${claim.parent_approval_request_id}/approve`,
         headers: { authorization: `Bearer parent:${foreignParentId}`, "idempotency-key": key },
       });
-      expect(foreign.statusCode).toBe(403);
+      expect(foreign.statusCode).toBe(404);
       expect(foreign.headers["idempotency-replayed"]).toBeUndefined();
 
       const legit = await app.inject({

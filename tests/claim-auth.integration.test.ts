@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../src/app.js";
 import { getPool } from "../src/db.js";
-import { insertParentAccountFixture } from "./parentTestFixtures.js";
+import { insertParentAccountFixture, insertParentWithWspToken } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 function testClaimSecret(): string {
@@ -657,13 +657,15 @@ describe("claim + device token auth (integration)", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("stub parent approve returns 501 when NODE_ENV is not development or test", async () => {
+  it("parent approve works with wsp_ when NODE_ENV is staging (no env stub gate)", async () => {
     if (skip) {
       return;
     }
-    const claim = await claimUnder13("Test Parent Stub Gate");
+    const claim = await claimUnder13("Test Parent Prod Gate");
     const pool = getPool();
-    const parentId = await insertParentAccountFixture(pool, claim.household_id);
+    const { parentToken } = await insertParentWithWspToken(pool, claim.household_id, {
+      coppaVerified: true,
+    });
 
     const prev = process.env.NODE_ENV;
     process.env.NODE_ENV = "staging";
@@ -671,10 +673,9 @@ describe("claim + device token auth (integration)", () => {
       const res = await app.inject({
         method: "POST",
         url: `/v1/parent/approvals/${claim.parent_approval_request_id}/approve`,
-        headers: { authorization: `Bearer parent:${parentId}` },
+        headers: { authorization: `Bearer ${parentToken}` },
       });
-      expect(res.statusCode).toBe(501);
-      expect((res.json() as { code: string }).code).toBe("not_implemented");
+      expect(res.statusCode).toBe(200);
     } finally {
       if (prev === undefined) {
         delete process.env.NODE_ENV;
