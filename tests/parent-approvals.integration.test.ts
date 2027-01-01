@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { ConsentMethod } from "../internal/privacy/parentConsent.js";
 import { getPool } from "../src/db.js";
-import { insertParentWithWspToken } from "./parentTestFixtures.js";
+import { insertParentAccountFixture, insertParentWithWspToken } from "./parentTestFixtures.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME = "game-team-wed";
@@ -398,4 +398,72 @@ describe("parent approvals in production semantics (integration)", () => {
     expect(blocked.statusCode).toBe(403);
     expect((blocked.json() as { code: string }).code).toBe("parent_consent_required");
   });
+
+  it.each(["production", "staging"] as const)(
+    "legacy Bearer parent: and wst_ are rejected on list/approve/deny when NODE_ENV=%s",
+    async (nodeEnv, ctx) => {
+      if (skip) {
+        ctx.skip();
+        return;
+      }
+      process.env.NODE_ENV = nodeEnv;
+      const kid = await claimUnder13(`Theo ${randomUUID().slice(0, 6)}`);
+      const parentAccountId = await insertParentAccountFixture(pool, kid.household_id, {
+        coppaVerified: true,
+      });
+      const approvalId = kid.parent_approval_request_id;
+      const legacyAuth = { authorization: `Bearer parent:${parentAccountId}` };
+
+      expect(
+        (await app.inject({ method: "GET", url: "/v1/parent/approvals", headers: legacyAuth })).statusCode,
+      ).toBe(401);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/v1/parent/approvals/${approvalId}/approve`,
+            headers: legacyAuth,
+          })
+        ).statusCode,
+      ).toBe(401);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/v1/parent/approvals/${approvalId}/deny`,
+            headers: legacyAuth,
+          })
+        ).statusCode,
+      ).toBe(401);
+
+      const stillPending = await pool.query<{ status: string }>(
+        `SELECT status::text FROM parent_approval_requests WHERE id = $1::uuid`,
+        [approvalId],
+      );
+      expect(stillPending.rows[0]?.status).toBe("pending");
+
+      const deviceAuth = { authorization: `Bearer ${kid.device_token}` };
+      expect(
+        (await app.inject({ method: "GET", url: "/v1/parent/approvals", headers: deviceAuth })).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/v1/parent/approvals/${approvalId}/approve`,
+            headers: deviceAuth,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/v1/parent/approvals/${approvalId}/deny`,
+            headers: deviceAuth,
+          })
+        ).statusCode,
+      ).toBe(403);
+    },
+  );
 });
