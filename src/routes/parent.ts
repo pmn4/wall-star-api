@@ -348,6 +348,20 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         return;
       }
 
+      // Gate onboarding approve like groups: no status flip or publish until VPC passes the household.
+      if (!(await canPublishForPlayer(client, row.player_profile_id))) {
+        await client.query("ROLLBACK");
+        void reply
+          .status(403)
+          .send(
+            errorBody(
+              ApiErrorCode.parentConsentRequired,
+              "Verifiable parental consent is required before approving this claim",
+            ),
+          );
+        return;
+      }
+
       await client.query(
         `UPDATE parent_approval_requests
          SET status = 'approved', resolved_at = now()
@@ -355,30 +369,26 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         [approvalId],
       );
 
-      const mayPublish = await canPublishForPlayer(client, row.player_profile_id);
-
-      const publishedSets = mayPublish
-        ? (
-            await client.query<{
-              id: string;
-              client_set_id: string;
-              rep_count: number;
-              game_id: string;
-            }>(
-              `UPDATE set_records sr
-               SET published_to_leaderboard = true
-               FROM game_sessions gs
-               WHERE gs.id = sr.game_session_id
-                 AND gs.player_profile_id = $1::uuid
-                 AND sr.published_to_leaderboard = false
-               RETURNING sr.id::text AS id,
-                         sr.client_set_id::text,
-                         sr.rep_count,
-                         gs.game_id::text`,
-              [row.player_profile_id],
-            )
-          ).rows
-        : [];
+      const publishedSets = (
+        await client.query<{
+          id: string;
+          client_set_id: string;
+          rep_count: number;
+          game_id: string;
+        }>(
+          `UPDATE set_records sr
+           SET published_to_leaderboard = true
+           FROM game_sessions gs
+           WHERE gs.id = sr.game_session_id
+             AND gs.player_profile_id = $1::uuid
+             AND sr.published_to_leaderboard = false
+           RETURNING sr.id::text AS id,
+                     sr.client_set_id::text,
+                     sr.rep_count,
+                     gs.game_id::text`,
+          [row.player_profile_id],
+        )
+      ).rows;
 
       for (const published of publishedSets) {
         await ensureFeedEventForPostedSet(client, row.player_profile_id, published.id, {
@@ -398,7 +408,7 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
         id: row.id,
         status: "approved",
         player_profile_id: row.player_profile_id,
-        sets_published: mayPublish,
+        sets_published: true,
       });
     } catch {
       await client.query("ROLLBACK");

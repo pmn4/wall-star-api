@@ -173,8 +173,8 @@ describe("parent link, session, consent gate (integration)", () => {
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
       headers: { authorization: `Bearer parent:${parentId}` },
     });
-    expect(approve.statusCode).toBe(200);
-    expect((approve.json() as { sets_published: boolean }).sets_published).toBe(false);
+    expect(approve.statusCode).toBe(403);
+    expect((approve.json() as { code: string }).code).toBe("parent_consent_required");
 
     const pub = await pool.query<{ published_to_leaderboard: boolean }>(
       `SELECT sr.published_to_leaderboard FROM set_records sr
@@ -247,11 +247,13 @@ describe("parent link, session, consent gate (integration)", () => {
     await enablePublicVisibility(pool, kid.player_profile_id, kid.household_id);
     await postSet(kid.device_token, kid.player_profile_id, SEED_GAME, markerReps);
     const parentId = await insertParentAccountFixture(pool, kid.household_id);
-    await app.inject({
+    const blocked = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
       headers: { authorization: `Bearer parent:${parentId}` },
     });
+    expect(blocked.statusCode).toBe(403);
+    expect((blocked.json() as { code: string }).code).toBe("parent_consent_required");
     await markerAbsentOnLeaderboard(SEED_GAME, markerReps);
   });
 

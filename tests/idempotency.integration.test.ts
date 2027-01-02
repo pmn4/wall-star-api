@@ -449,7 +449,7 @@ describe("header idempotency cache (integration)", () => {
 
   describe("POST /v1/parent/approvals/:requestId/approve", () => {
     async function parentForHousehold(householdId: string): Promise<string> {
-      return insertParentAccountFixture(getPool(), householdId);
+      return insertParentAccountFixture(getPool(), householdId, { coppaVerified: true });
     }
 
     it("does not write cache rows; replay without auth returns 401; foreign parent gets 404", async () => {
@@ -513,6 +513,7 @@ describe("header idempotency cache (integration)", () => {
       const key = idemKey();
       const parentId = await insertParentAccountFixture(getPool(), claim.household_id, {
         displayName: "Once Parent",
+        coppaVerified: true,
       });
 
       const first = await app.inject({

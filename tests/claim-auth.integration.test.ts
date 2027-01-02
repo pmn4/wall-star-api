@@ -464,7 +464,7 @@ describe("claim + device token auth (integration)", () => {
     };
 
     const pool = getPool();
-    const parentId = await insertParentAccountFixture(pool, claimed.household_id);
+    const parentId = await insertParentAccountFixture(pool, claimed.household_id, { coppaVerified: true });
     const approve = await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${claimed.parent_approval_request_id}/approve`,
