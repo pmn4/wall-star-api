@@ -279,6 +279,24 @@ describe("community owner rename and delete (integration)", () => {
     expect(teamRes.statusCode).toBe(201);
     const teamId = teamRes.json().community.id as string;
     const teen = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const inviteRes = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${teamId}/invites`,
+      headers: { authorization: `Bearer ${parent.parentToken}` },
+    });
+    expect(inviteRes.statusCode).toBe(201);
+    const code = inviteRes.json().invite.code as string;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/v1/invites/redeem",
+          headers: { authorization: `Bearer ${teen.device_token}` },
+          payload: { code },
+        })
+      ).statusCode,
+    ).toBe(200);
+
     expect(
       (
         await app.inject({
