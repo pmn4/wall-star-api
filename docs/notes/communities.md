@@ -2,6 +2,12 @@
 
 Public reads; join and leave use device token auth (same as `POST /v1/sets`).
 
+## `is_member` (device token only)
+
+When `GET /v1/communities` or `GET /v1/communities/:communityId` includes a valid `Authorization: Bearer wst_…` header, each community object includes `is_member` (boolean): `true` when that player has an active membership (`left_at IS NULL`), else `false`. With no bearer header, the field is omitted (not `false`). Invalid or revoked tokens on these public reads still return `401` as today.
+
+`GET /v1/communities?mine=true` (requires `wst_`) returns every community kind the player is actively in (`standard`, `challenge`, `team`, …), plus pending/denied group approval `requests` unchanged.
+
 ## Resolve `communityId`
 
 Path param: Postgres `communities.id` (UUID text) or `slug` (seed: `wolves`).

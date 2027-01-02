@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 
 import { requireDevicePrincipal, resolveOptionalDevicePrincipal } from "../auth/deviceToken.js";
+import { loadActiveMembershipCommunityIds } from "../communities/activeMembership.js";
 import {
   loadCommunityListCatalog,
   loadCommunityPublicView,
@@ -25,8 +26,13 @@ async function sendCommunityList(
   viewerPlayerProfileId: string | null,
 ): Promise<void> {
   const pool = getPool();
+  const activeMembershipCommunityIds =
+    viewerPlayerProfileId != null
+      ? await loadActiveMembershipCommunityIds(pool, viewerPlayerProfileId)
+      : undefined;
   const communities = await loadCommunityListCatalog(pool, {
     viewerPlayerProfileId,
+    activeMembershipCommunityIds,
   });
   void reply.send({ communities });
 }
@@ -86,16 +92,27 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
           resolved.id,
           { viewerPlayerProfileId: viewer?.playerProfileId ?? null },
         );
-        void reply.send({
-          community: {
-            id: resolved.id,
-            slug: resolved.slug,
-            name: resolved.name,
-            visible_member_count,
-            current_leader,
-            members,
-          },
-        });
+        const community: {
+          id: string;
+          slug: string;
+          name: string;
+          visible_member_count: number;
+          current_leader: typeof current_leader;
+          members: typeof members;
+          is_member?: boolean;
+        } = {
+          id: resolved.id,
+          slug: resolved.slug,
+          name: resolved.name,
+          visible_member_count,
+          current_leader,
+          members,
+        };
+        if (viewer) {
+          const activeIds = await loadActiveMembershipCommunityIds(pool, viewer.playerProfileId);
+          community.is_member = activeIds.has(resolved.id);
+        }
+        void reply.send({ community });
       } catch (err) {
         if (err instanceof ApiError) {
           void reply.status(err.statusCode).send(errorBody(err.code, err.message));

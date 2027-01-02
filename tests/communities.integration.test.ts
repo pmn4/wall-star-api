@@ -13,8 +13,10 @@ import {
 import { getPool } from "../src/db.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
+import { insertParentWithWspToken } from "./parentTestFixtures.js";
 
 const WOLVES_SLUG = "wolves";
+const SEED_GAME = "game-team-wed";
 
 type IsolatedCommunity = {
   communityId: string;
@@ -133,6 +135,225 @@ describe("communities (integration)", () => {
       (pool as Pool).query = original as (queryText: string | Submitable) => Promise<QueryResult>;
     }
   }
+
+  async function addSecondPlayerOnInstall(
+    firstToken: string,
+    installId: string,
+    displayName: string,
+  ) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/households/me/players",
+      headers: { authorization: `Bearer ${firstToken}` },
+      payload: { display_name: displayName, age_band: "teen", device_install_id: installId },
+    });
+    expect(res.statusCode).toBe(201);
+    return res.json() as { player_profile_id: string; device_token: string };
+  }
+
+  it("?mine=true lists standard squads after join and drops them after leave", async () => {
+    if (skip) {
+      return;
+    }
+    const player = await claimTeen(`Theo ${randomUUID().slice(0, 8)}`);
+    const join = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${WOLVES_SLUG}/join`,
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+    expect(join.statusCode).toBe(200);
+
+    const mineJoined = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+    expect(mineJoined.statusCode).toBe(200);
+    const joinedRow = (
+      mineJoined.json() as { communities: { name: string; kind: string; role: string }[] }
+    ).communities.find((c) => c.name === "Wolves Squad");
+    expect(joinedRow).toBeDefined();
+    expect(joinedRow!.kind).toBe("standard");
+    expect(joinedRow!.role).toBe("member");
+
+    const leave = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${WOLVES_SLUG}/leave`,
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+    expect(leave.statusCode).toBe(200);
+
+    const mineLeft = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+    expect(mineLeft.statusCode).toBe(200);
+    const afterLeave = (mineLeft.json() as { communities: { name: string }[] }).communities;
+    expect(afterLeave.some((c) => c.name === "Wolves Squad")).toBe(false);
+  });
+
+  it("is_member on list and detail when device-authenticated; omitted without token", async () => {
+    if (skip) {
+      return;
+    }
+    const isolated = await createIsolatedCommunityWithGame(pool);
+    const player = await claimTeen(`Theo ${randomUUID().slice(0, 8)}`);
+
+    const anonList = await app.inject({ method: "GET", url: "/v1/communities" });
+    expect(anonList.statusCode).toBe(200);
+    for (const c of (anonList.json() as { communities: Record<string, unknown>[] }).communities) {
+      expect(c).not.toHaveProperty("is_member");
+    }
+
+    const anonDetail = await app.inject({
+      method: "GET",
+      url: `/v1/communities/${isolated.slug}`,
+    });
+    expect(anonDetail.statusCode).toBe(200);
+    expect((anonDetail.json() as { community: Record<string, unknown> }).community).not.toHaveProperty(
+      "is_member",
+    );
+
+    const authedBeforeJoin = await app.inject({
+      method: "GET",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+    expect(authedBeforeJoin.statusCode).toBe(200);
+    const listBefore = (authedBeforeJoin.json() as { communities: { slug: string; is_member: boolean }[] })
+      .communities;
+    expect(listBefore.find((c) => c.slug === isolated.slug)?.is_member).toBe(false);
+    expect(listBefore.find((c) => c.slug === WOLVES_SLUG)?.is_member).toBe(false);
+
+    await app.inject({
+      method: "POST",
+      url: `/v1/communities/${WOLVES_SLUG}/join`,
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+
+    const authedList = await app.inject({
+      method: "GET",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+    const listAfter = (authedList.json() as { communities: { slug: string; is_member: boolean }[] }).communities;
+    expect(listAfter.find((c) => c.slug === WOLVES_SLUG)?.is_member).toBe(true);
+    expect(listAfter.find((c) => c.slug === isolated.slug)?.is_member).toBe(false);
+
+    const detailJoined = await app.inject({
+      method: "GET",
+      url: `/v1/communities/${WOLVES_SLUG}`,
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+    expect((detailJoined.json() as { community: { is_member: boolean } }).community.is_member).toBe(true);
+
+    const detailNotJoined = await app.inject({
+      method: "GET",
+      url: `/v1/communities/${isolated.slug}`,
+      headers: { authorization: `Bearer ${player.device_token}` },
+    });
+    expect((detailNotJoined.json() as { community: { is_member: boolean } }).community.is_member).toBe(false);
+  });
+
+  it("?mine=true uses the group title for private challenges and never exposes private_group_name", async () => {
+    if (skip) {
+      return;
+    }
+    const groupTitle = "Fixture Crew";
+    const parentOnlyLabel = "ParentOnlyLabel";
+    const owner = await claimTeen(`Theo ${randomUUID().slice(0, 8)}`);
+    const create = await app.inject({
+      method: "POST",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { kind: "challenge", name: groupTitle, game_ids: [SEED_GAME] },
+    });
+    expect(create.statusCode).toBe(201);
+    const { parentToken } = await insertParentWithWspToken(pool, owner.household_id, { coppaVerified: true });
+    const patchVisible = await app.inject({
+      method: "PATCH",
+      url: `/v1/parent/players/${owner.player_profile_id}/private-group-name`,
+      headers: { authorization: `Bearer ${parentToken}` },
+      payload: { private_group_name_visible: true, private_group_name: parentOnlyLabel },
+    });
+    expect(patchVisible.statusCode).toBe(200);
+
+    const mineVisible = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(mineVisible.statusCode).toBe(200);
+    const mineBody = mineVisible.json() as { communities: { name: string; kind: string }[] };
+    expect(mineBody.communities.some((c) => c.kind === "challenge" && c.name === groupTitle)).toBe(true);
+    expect(JSON.stringify(mineBody)).not.toContain(parentOnlyLabel);
+
+    const patchHidden = await app.inject({
+      method: "PATCH",
+      url: `/v1/parent/players/${owner.player_profile_id}/private-group-name`,
+      headers: { authorization: `Bearer ${parentToken}` },
+      payload: { private_group_name_visible: false },
+    });
+    expect(patchHidden.statusCode).toBe(200);
+
+    const mineHidden = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(JSON.stringify(mineHidden.json())).not.toContain(parentOnlyLabel);
+    expect(
+      (mineHidden.json() as { communities: { name: string }[] }).communities.some((c) => c.name === groupTitle),
+    ).toBe(true);
+  });
+
+  it("is_member reflects only the authenticated player on a shared install", async () => {
+    if (skip) {
+      return;
+    }
+    const installId = randomUUID();
+    const theoClaim = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: {
+        display_name: "Theo",
+        age_band: "teen",
+        device_install_id: installId,
+      },
+    });
+    expect(theoClaim.statusCode).toBe(201);
+    const theo = theoClaim.json() as { device_token: string };
+    const mia = await addSecondPlayerOnInstall(theo.device_token, installId, "Mia");
+
+    await app.inject({
+      method: "POST",
+      url: `/v1/communities/${WOLVES_SLUG}/join`,
+      headers: { authorization: `Bearer ${theo.device_token}` },
+    });
+
+    const theoList = await app.inject({
+      method: "GET",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${theo.device_token}` },
+    });
+    expect(
+      (theoList.json() as { communities: { slug: string; is_member: boolean }[] }).communities.find(
+        (c) => c.slug === WOLVES_SLUG,
+      )?.is_member,
+    ).toBe(true);
+
+    const miaList = await app.inject({
+      method: "GET",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${mia.device_token}` },
+    });
+    expect(
+      (miaList.json() as { communities: { slug: string; is_member: boolean }[] }).communities.find(
+        (c) => c.slug === WOLVES_SLUG,
+      )?.is_member,
+    ).toBe(false);
+  });
 
   it("join and leave require device auth (401)", async () => {
     if (skip) {
