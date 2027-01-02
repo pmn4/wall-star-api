@@ -72,7 +72,7 @@ Implementation: `sendDueConsentFollowups(pool, sender, now)` in `internal/privac
 
 ## Approve behavior
 
-`POST /v1/parent/approvals/:id/approve` always sets approval to `approved`. **Set publish + feed side effects run only when `canPublishForPlayer` is true** (confirmed email/text plus, or `unverified` while invite flag is on).
+`POST /v1/parent/approvals/:id/approve` for `onboarding_claim` and group types re-checks `canPublishForPlayer` inside the transaction. When consent is insufficient, the handler returns **403** `parent_consent_required` and leaves the row `pending` (no set publish, membership, or invite side effects). When consent passes, onboarding approve sets status to `approved` and publishes held sets.
 
 ## Auditing unverified households
 

@@ -101,6 +101,74 @@ describe("parent approvals in production semantics (integration)", () => {
     );
   }
 
+  it("onboarding approve without VPC returns 403 parent_consent_required and leaves request pending", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const kid = await claimUnder13(`Theo ${randomUUID().slice(0, 6)}`);
+    await postSet(kid.device_token, kid.player_profile_id, 22);
+    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: false });
+    const blocked = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer ${parentToken}` },
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect((blocked.json() as { code: string; message: string }).code).toBe("parent_consent_required");
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/v1/parent/approvals?status=pending",
+      headers: { authorization: `Bearer ${parentToken}` },
+    });
+    expect(list.statusCode).toBe(200);
+    const pendingIds = (list.json() as { approvals: { approval_request_id: string }[] }).approvals.map(
+      (a) => a.approval_request_id,
+    );
+    expect(pendingIds).toContain(kid.parent_approval_request_id);
+
+    const pub = await pool.query<{ published_to_leaderboard: boolean }>(
+      `SELECT sr.published_to_leaderboard FROM set_records sr
+       JOIN game_sessions gs ON gs.id = sr.game_session_id
+       WHERE gs.player_profile_id = $1::uuid`,
+      [kid.player_profile_id],
+    );
+    expect(pub.rows[0]?.published_to_leaderboard).toBe(false);
+  });
+
+  it("onboarding approve succeeds after VPC and publish; second approve is 409", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const kid = await claimUnder13(`Theo ${randomUUID().slice(0, 6)}`);
+    await postSet(kid.device_token, kid.player_profile_id, 33);
+    const { parentToken } = await insertParentWithWspToken(pool, kid.household_id, { coppaVerified: false });
+    const blocked = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer ${parentToken}` },
+    });
+    expect(blocked.statusCode).toBe(403);
+
+    await verifyHouseholdConsent(kid.household_id);
+    const approve = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer ${parentToken}` },
+    });
+    expect(approve.statusCode).toBe(200);
+    expect((approve.json() as { sets_published: boolean }).sets_published).toBe(true);
+
+    const replay = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,
+      headers: { authorization: `Bearer ${parentToken}` },
+    });
+    expect(replay.statusCode).toBe(409);
+  });
+
   it("approve onboarding_claim publishes held sets when NODE_ENV is production", async (ctx) => {
     if (skip) {
       ctx.skip();
