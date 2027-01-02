@@ -1,12 +1,14 @@
 import type { Pool, PoolClient } from "pg";
 
 import { isInviteUnavailable } from "../inviteEligibility.js";
+import { COMMUNITY_NOT_DELETED_SQL } from "../communities/communitySql.js";
 
 type Db = Pool | PoolClient;
 
 export type InviteDbRow = {
   id: string;
   code: string;
+  community_id: string | null;
   household_id: string;
   expires_at: Date | null;
   max_uses: number | null;
@@ -81,7 +83,7 @@ export function toHouseholdInviteJson(
 }
 
 const INVITE_GAME_JOIN = `
-  LEFT JOIN communities c ON c.id = i.community_id
+  LEFT JOIN communities c ON c.id = i.community_id AND c.deleted_at IS NULL
   LEFT JOIN LATERAL (
     SELECT cg.game_id
     FROM community_games cg
@@ -91,9 +93,24 @@ const INVITE_GAME_JOIN = `
   ) cg ON true
   LEFT JOIN games g ON g.id = cg.game_id`;
 
+/** Community-scoped invites for soft-deleted groups behave like unknown codes (not expired). */
+export async function inviteCommunityStillActive(
+  db: Db,
+  communityId: string | null,
+): Promise<boolean> {
+  if (!communityId) {
+    return true;
+  }
+  const res = await db.query(
+    `SELECT 1 FROM communities WHERE id = $1::uuid AND ${COMMUNITY_NOT_DELETED_SQL} LIMIT 1`,
+    [communityId],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
 export async function loadInviteByCode(db: Db, code: string): Promise<InviteDbRow | null> {
   const result = await db.query<InviteDbRow>(
-    `SELECT i.id::text, i.code, i.household_id::text, i.expires_at, i.max_uses, i.use_count, i.created_at,
+    `SELECT i.id::text, i.code, i.community_id::text, i.household_id::text, i.expires_at, i.max_uses, i.use_count, i.created_at,
             i.created_by_player_profile_id::text,
             COALESCE(g.client_game_id, g.slug) AS game_client_id,
             g.id::text AS game_id,
@@ -103,6 +120,7 @@ export async function loadInviteByCode(db: Db, code: string): Promise<InviteDbRo
      FROM invites i
      ${INVITE_GAME_JOIN}
      WHERE UPPER(i.code) = UPPER($1)
+       AND (i.community_id IS NULL OR c.id IS NOT NULL)
      LIMIT 1`,
     [code],
   );
@@ -111,7 +129,7 @@ export async function loadInviteByCode(db: Db, code: string): Promise<InviteDbRo
 
 export async function loadInviteById(db: Db, id: string): Promise<InviteDbRow | null> {
   const result = await db.query<InviteDbRow>(
-    `SELECT i.id::text, i.code, i.household_id::text, i.expires_at, i.max_uses, i.use_count, i.created_at,
+    `SELECT i.id::text, i.code, i.community_id::text, i.household_id::text, i.expires_at, i.max_uses, i.use_count, i.created_at,
             i.created_by_player_profile_id::text,
             COALESCE(g.client_game_id, g.slug) AS game_client_id,
             g.id::text AS game_id,
@@ -121,6 +139,7 @@ export async function loadInviteById(db: Db, id: string): Promise<InviteDbRow | 
      FROM invites i
      ${INVITE_GAME_JOIN}
      WHERE i.id = $1::uuid
+       AND (i.community_id IS NULL OR c.id IS NOT NULL)
      LIMIT 1`,
     [id],
   );
@@ -129,7 +148,7 @@ export async function loadInviteById(db: Db, id: string): Promise<InviteDbRow | 
 
 export async function listHouseholdInvites(db: Db, householdId: string): Promise<InviteDbRow[]> {
   const result = await db.query<InviteDbRow>(
-    `SELECT i.id::text, i.code, i.household_id::text, i.expires_at, i.max_uses, i.use_count, i.created_at,
+    `SELECT i.id::text, i.code, i.community_id::text, i.household_id::text, i.expires_at, i.max_uses, i.use_count, i.created_at,
             i.created_by_player_profile_id::text,
             COALESCE(g.client_game_id, g.slug) AS game_client_id,
             g.id::text AS game_id,

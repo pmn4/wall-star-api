@@ -2,16 +2,13 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 
 import { requireDevicePrincipal, resolveOptionalDevicePrincipal } from "../auth/deviceToken.js";
 import { loadActiveMembershipCommunityIds } from "../communities/activeMembership.js";
-import {
-  loadCommunityListCatalog,
-  loadCommunityPublicView,
-} from "../communities/communityVisibility.js";
+import { loadCommunityListCatalog } from "../communities/communityVisibility.js";
 import { canPublishForPlayer } from "../../internal/privacy/canPublishForPlayer.js";
 import {
   loadCommunityAccessRow,
   loadActiveMembershipRole,
-  viewerMaySeeCommunity,
 } from "../communities/communityAccess.js";
+import { loadCommunityDetailPayload } from "../communities/communityDetail.js";
 import { loadMineCommunities, loadMineGroupApprovalRequests } from "../communities/mineCommunities.js";
 import { resolveCommunityRef } from "../communities/resolveCommunity.js";
 import { getPool } from "../db.js";
@@ -79,40 +76,16 @@ export async function registerCommunityRoutes(app: FastifyInstance): Promise<voi
         }
         const viewer = await resolveOptionalDevicePrincipal(request);
         const pool = getPool();
-        const access = await loadCommunityAccessRow(pool, resolved.id);
-        if (
-          access &&
-          !(await viewerMaySeeCommunity(pool, access, viewer?.playerProfileId ?? null))
-        ) {
+        const payload = await loadCommunityDetailPayload(
+          pool,
+          resolved.id,
+          viewer?.playerProfileId ?? null,
+        );
+        if (!payload) {
           void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
           return;
         }
-        const { visible_member_count, current_leader, members } = await loadCommunityPublicView(
-          pool,
-          resolved.id,
-          { viewerPlayerProfileId: viewer?.playerProfileId ?? null },
-        );
-        const community: {
-          id: string;
-          slug: string;
-          name: string;
-          visible_member_count: number;
-          current_leader: typeof current_leader;
-          members: typeof members;
-          is_member?: boolean;
-        } = {
-          id: resolved.id,
-          slug: resolved.slug,
-          name: resolved.name,
-          visible_member_count,
-          current_leader,
-          members,
-        };
-        if (viewer) {
-          const activeIds = await loadActiveMembershipCommunityIds(pool, viewer.playerProfileId);
-          community.is_member = activeIds.has(resolved.id);
-        }
-        void reply.send({ community });
+        void reply.send(payload);
       } catch (err) {
         if (err instanceof ApiError) {
           void reply.status(err.statusCode).send(errorBody(err.code, err.message));

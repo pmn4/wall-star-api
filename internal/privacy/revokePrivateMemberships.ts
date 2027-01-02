@@ -14,6 +14,7 @@ export async function endUnder13PrivateGroupMembershipsForHousehold(
        AND cm.left_at IS NULL
        AND c.visibility = 'private'
        AND c.kind IN ('challenge', 'team')
+       AND c.deleted_at IS NULL
        AND pp.household_id = $1::uuid
        AND pp.is_under_13 = true`,
     [householdId],

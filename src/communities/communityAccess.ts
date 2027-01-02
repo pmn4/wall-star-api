@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 
 import { isActiveCommunityMember } from "./activeMembership.js";
+import { COMMUNITY_NOT_DELETED_SQL } from "./communitySql.js";
 
 type Db = Pool | PoolClient;
 
@@ -24,6 +25,7 @@ export async function loadCommunityAccessRow(
             coach_parent_account_id::text
      FROM communities
      WHERE id = $1::uuid
+       AND ${COMMUNITY_NOT_DELETED_SQL}
      LIMIT 1`,
     [communityId],
   );

@@ -48,7 +48,7 @@ export async function resolveInviteCreateTarget(
   if (communityIdInput) {
     const linked = await client.query<{ visibility: string }>(
       `SELECT c.visibility FROM community_games cg
-       INNER JOIN communities c ON c.id = cg.community_id
+       INNER JOIN communities c ON c.id = cg.community_id AND c.deleted_at IS NULL
        WHERE cg.community_id = $1::uuid AND cg.game_id = $2::uuid
        LIMIT 1`,
       [communityIdInput, game.id],
@@ -68,7 +68,7 @@ export async function resolveInviteCreateTarget(
   const memberPick = await client.query<{ community_id: string }>(
     `SELECT cg.community_id::text
      FROM community_games cg
-     INNER JOIN communities c ON c.id = cg.community_id AND c.visibility = 'public'
+     INNER JOIN communities c ON c.id = cg.community_id AND c.visibility = 'public' AND c.deleted_at IS NULL
      INNER JOIN community_memberships cm
        ON cm.community_id = cg.community_id
        AND cm.player_profile_id = $2::uuid
@@ -84,7 +84,7 @@ export async function resolveInviteCreateTarget(
 
   const publicLink = await client.query(
     `SELECT 1 FROM community_games cg
-     INNER JOIN communities c ON c.id = cg.community_id AND c.visibility = 'public'
+     INNER JOIN communities c ON c.id = cg.community_id AND c.visibility = 'public' AND c.deleted_at IS NULL
      WHERE cg.game_id = $1::uuid
      LIMIT 1`,
     [game.id],

@@ -62,6 +62,7 @@ export async function listPrivateGroupsWhereNameShows(
      JOIN communities c ON c.id = cm.community_id
      WHERE cm.player_profile_id = $1::uuid
        AND cm.left_at IS NULL
+       AND c.deleted_at IS NULL
      ORDER BY c.name ASC`,
     [playerProfileId],
   );

@@ -419,7 +419,7 @@ export async function loadCommunityListCatalog(
   const viewer = options;
   const activeMembershipCommunityIds = options?.activeMembershipCommunityIds;
   const communities = await pool.query<{ id: string; slug: string; name: string }>(
-    `SELECT id::text, slug, name FROM communities WHERE visibility = 'public' ORDER BY name`,
+    `SELECT id::text, slug, name FROM communities WHERE visibility = 'public' AND deleted_at IS NULL ORDER BY name`,
   );
   const [visibleByCommunity, leadersByCommunity, primaryGameByCommunity] = await Promise.all([
     loadVisiblePlayerIdsByCommunityId(pool),
