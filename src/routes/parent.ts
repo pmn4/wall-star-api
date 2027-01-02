@@ -12,11 +12,13 @@ import {
 import { ConsentMethod } from "../../internal/privacy/parentConsent.js";
 import { isParentSelfLinkExchangeEnabled } from "../config/allowUnverifiedU13Consent.js";
 import { parentSessionRateLimitByIp } from "../middleware/publicRateLimit.js";
+import { lockActiveCommunityForShare } from "../communities/communityAccess.js";
 import {
   executeGroupCreateApproval,
   executeGroupJoinApproval,
   REQUEST_TYPE_GROUP_CREATE,
   REQUEST_TYPE_GROUP_JOIN,
+  type GroupJoinPayload,
 } from "../communities/parentGroupApproval.js";
 import { clearLobbyStatsCache } from "../bootstrap/gameLobbyStats.js";
 import { awardBadgesForPostedSet } from "../badges/awardBadges.js";
@@ -243,6 +245,36 @@ export async function registerParentRoutes(app: FastifyInstance): Promise<void> 
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      const preview = await client.query<{
+        household_id: string;
+        request_type: string;
+        payload: Record<string, unknown>;
+      }>(
+        `SELECT household_id::text, request_type, payload
+         FROM parent_approval_requests
+         WHERE id = $1::uuid`,
+        [approvalId],
+      );
+      const previewRow = preview.rows[0];
+      if (!previewRow || previewRow.household_id !== principal.householdId) {
+        await client.query("ROLLBACK");
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Approval request not found"));
+        return;
+      }
+      if (previewRow.request_type === REQUEST_TYPE_GROUP_JOIN) {
+        const joinPayload = previewRow.payload as GroupJoinPayload;
+        const communityId = joinPayload?.community_id;
+        if (typeof communityId === "string" && communityId) {
+          if (!(await lockActiveCommunityForShare(client, communityId))) {
+            await client.query("ROLLBACK");
+            void reply
+              .status(410)
+              .send(errorBody(ApiErrorCode.inviteExpired, "This invite link has expired."));
+            return;
+          }
+        }
+      }
+
       const pending = await client.query<{
         id: string;
         household_id: string;

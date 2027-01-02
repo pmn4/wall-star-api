@@ -6,7 +6,7 @@ import {
   inviterStillEligible,
   type InviteRedeemRow,
 } from "../invites/redeemCommunityInvite.js";
-import { loadCommunityAccessRow } from "./communityAccess.js";
+import { lockActiveCommunityForShare } from "./communityAccess.js";
 import {
   insertChallengeCommunity,
   type GroupCreatePayload,
@@ -76,7 +76,7 @@ export async function executeGroupJoinApproval(
   if (!payload?.community_id) {
     return { error: "invalid_payload" };
   }
-  if (!(await loadCommunityAccessRow(client, payload.community_id))) {
+  if (!(await lockActiveCommunityForShare(client, payload.community_id))) {
     return { error: "invite_expired" };
   }
 
