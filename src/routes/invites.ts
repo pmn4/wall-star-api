@@ -368,6 +368,7 @@ export async function registerInviteRoutes(app: FastifyInstance): Promise<void> 
           void reply.status(202).send({
             status: "pending_parent_approval",
             approval_request_id: result.approvalRequestId,
+            community_id: result.communityId,
           });
           return;
         }

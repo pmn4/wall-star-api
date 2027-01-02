@@ -17,7 +17,7 @@
 - **Create invite:** `POST /v1/communities/:id/invites` by owner or coach. `purpose=community`, default `max_uses=100`, `expires_at` +30 days. Response includes `url` built from `COMMUNITY_INVITE_URL_BASE` (default `https://wallstar.app/invite`).
 - **Redeem:** `POST /v1/invites/redeem` `{ code }` with `wst_`. Household codes stay on `POST /v1/onboarding/claim` only (`purpose=household`). A `purpose=community` code on claim returns **400** `invite_wrong_purpose` and must use redeem instead.
 - **List:** `GET /v1/invites` returns `purpose=household` rows only.
-- Under-13 redeem → `202` pending approval; else `200` `{ community_id, status: "member" }`. Already member → `200` idempotent. Expired / inviter ineligible / exhausted → `410` `invite_expired`.
+- Under-13 redeem → `202` `{ status: "pending_parent_approval", approval_request_id, community_id }` (repeat redeem while pending returns the same shape); else `200` `{ community_id, status: "member" }`. Already member → `200` idempotent. Expired / inviter ineligible / exhausted → `410` `invite_expired`.
 
 ## Parent approval
 

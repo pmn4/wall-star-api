@@ -199,7 +199,14 @@ describe("private groups, invites, and parent approval (integration)", () => {
       payload: { code: invite.code },
     });
     expect(redeemPending.statusCode).toBe(202);
-    const joinApprovalId = redeemPending.json().approval_request_id as string;
+    const redeemPendingBody = redeemPending.json() as {
+      status: string;
+      approval_request_id: string;
+      community_id: string;
+    };
+    expect(redeemPendingBody.status).toBe("pending_parent_approval");
+    expect(redeemPendingBody.community_id).toBe(communityId);
+    const joinApprovalId = redeemPendingBody.approval_request_id;
 
     await app.inject({
       method: "POST",
@@ -884,6 +891,7 @@ describe("private groups, invites, and parent approval (integration)", () => {
     });
     expect(first.statusCode).toBe(202);
     const id1 = first.json().approval_request_id as string;
+    expect(first.json().community_id).toBe(communityId);
     const second = await app.inject({
       method: "POST",
       url: "/v1/invites/redeem",
@@ -892,6 +900,7 @@ describe("private groups, invites, and parent approval (integration)", () => {
     });
     expect(second.statusCode).toBe(202);
     expect(second.json().approval_request_id).toBe(id1);
+    expect(second.json().community_id).toBe(communityId);
     const count = await pool.query<{ n: number }>(
       `SELECT COUNT(*)::int AS n FROM parent_approval_requests
        WHERE player_profile_id = $1::uuid AND request_type = 'group_join' AND status = 'pending'`,

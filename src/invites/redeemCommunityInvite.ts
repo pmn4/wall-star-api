@@ -64,7 +64,7 @@ export async function inviterStillEligible(
 
 export type RedeemCommunityInviteResult =
   | { status: "member"; communityId: string }
-  | { status: "pending_parent_approval"; approvalRequestId: string }
+  | { status: "pending_parent_approval"; approvalRequestId: string; communityId: string }
   | { status: "already_member"; communityId: string }
   | { error: "not_found" | "expired" | "wrong_purpose" | "consent_required" };
 
@@ -124,6 +124,7 @@ export async function redeemCommunityInvite(
       return {
         status: "pending_parent_approval",
         approvalRequestId,
+        communityId: invite.community_id,
       };
     }
     const payload: GroupJoinPayload = { community_id: invite.community_id, invite_id: invite.id };
@@ -138,7 +139,11 @@ export async function redeemCommunityInvite(
     if (!approvalRequestId) {
       throw new Error("approval insert failed");
     }
-    return { status: "pending_parent_approval", approvalRequestId };
+    return {
+      status: "pending_parent_approval",
+      approvalRequestId,
+      communityId: invite.community_id,
+    };
   }
 
   if (!(await canPublishForPlayer(client, playerProfileId))) {
