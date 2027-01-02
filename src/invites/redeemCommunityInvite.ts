@@ -81,6 +81,10 @@ export async function redeemCommunityInvite(
   if (!invite.community_id) {
     return { error: "expired" };
   }
+  const community = await loadCommunityAccessRow(client, invite.community_id);
+  if (!community) {
+    return { error: "not_found" };
+  }
   if (isInviteUnavailable(invite)) {
     return { error: "expired" };
   }

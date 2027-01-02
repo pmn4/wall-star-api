@@ -14,6 +14,12 @@ import {
 import { resolveGameRef } from "../games/resolveGame.js";
 import { REQUEST_TYPE_GROUP_CREATE } from "../communities/parentGroupApproval.js";
 import { buildCommunityInviteUrl, insertCommunityPurposeInvite } from "../invites/communityInvite.js";
+import { loadCommunityDetailPayload } from "../communities/communityDetail.js";
+import {
+  decideOwnerCommunityMutation,
+  parseCommunityRenameBody,
+  softDeleteChallengeCommunity,
+} from "../communities/ownerCommunityMutations.js";
 import { resolveCommunityRef } from "../communities/resolveCommunity.js";
 import { requireDevicePrincipal } from "../auth/deviceToken.js";
 import { getPool } from "../db.js";
@@ -207,7 +213,11 @@ export async function registerCommunityGroupRoutes(app: FastifyInstance): Promis
       }
       const pool = getPool();
       const community = await loadCommunityAccessRow(pool, resolved.id);
-      if (!community || community.visibility !== "private") {
+      if (!community) {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+        return;
+      }
+      if (community.visibility !== "private") {
         void reply.status(403).send(errorBody(ApiErrorCode.forbidden, "Invite links are only for private groups"));
         return;
       }
@@ -293,6 +303,120 @@ export async function registerCommunityGroupRoutes(app: FastifyInstance): Promis
       } catch {
         await client.query("ROLLBACK");
         void reply.status(503).send(errorBody(ApiErrorCode.internal, "Invite create failed"));
+      } finally {
+        client.release();
+      }
+    },
+  );
+
+  app.patch(
+    "/v1/communities/:communityId",
+    { config: { rateLimit: communityMutationRateLimit() } },
+    async (request, reply) => {
+      let devicePrincipal;
+      try {
+        devicePrincipal = await requireDevicePrincipal(request);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+          return;
+        }
+        throw err;
+      }
+
+      const parsedBody = parseCommunityRenameBody(request.body);
+      if (!parsedBody.ok) {
+        void reply.status(400).send(errorBody(ApiErrorCode.validation, parsedBody.message));
+        return;
+      }
+
+      const { communityId } = request.params as { communityId: string };
+      const resolved = await resolveCommunityRef(communityId);
+      if (!resolved) {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+        return;
+      }
+
+      const pool = getPool();
+      const decision = await decideOwnerCommunityMutation(
+        pool,
+        resolved.id,
+        devicePrincipal.playerProfileId,
+      );
+      if (decision === "not_found") {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+        return;
+      }
+      if (decision === "forbidden") {
+        void reply.status(403).send(errorBody(ApiErrorCode.forbidden, "Only the group owner may rename this group"));
+        return;
+      }
+
+      await pool.query(`UPDATE communities SET name = $2 WHERE id = $1::uuid`, [
+        resolved.id,
+        parsedBody.normalizedName,
+      ]);
+
+      const payload = await loadCommunityDetailPayload(pool, resolved.id, devicePrincipal.playerProfileId);
+      if (!payload) {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+        return;
+      }
+      void reply.send(payload);
+    },
+  );
+
+  app.delete(
+    "/v1/communities/:communityId",
+    { config: { rateLimit: communityMutationRateLimit() } },
+    async (request, reply) => {
+      let devicePrincipal;
+      try {
+        devicePrincipal = await requireDevicePrincipal(request);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          void reply.status(err.statusCode).send(errorBody(err.code, err.message));
+          return;
+        }
+        throw err;
+      }
+
+      const { communityId } = request.params as { communityId: string };
+      const resolved = await resolveCommunityRef(communityId);
+      if (!resolved) {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+        return;
+      }
+
+      const pool = getPool();
+      const decision = await decideOwnerCommunityMutation(
+        pool,
+        resolved.id,
+        devicePrincipal.playerProfileId,
+      );
+      if (decision === "not_found") {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+        return;
+      }
+      if (decision === "forbidden") {
+        void reply.status(403).send(errorBody(ApiErrorCode.forbidden, "Only the group owner may delete this group"));
+        return;
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const deleted = await softDeleteChallengeCommunity(client, resolved.id);
+        if (!deleted) {
+          await client.query("ROLLBACK");
+          void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+          return;
+        }
+        await client.query("COMMIT");
+        void reply.status(204).send();
+      } catch {
+        await client.query("ROLLBACK");
+        void reply.status(503).send(errorBody(ApiErrorCode.internal, "Delete unavailable"));
       } finally {
         client.release();
       }

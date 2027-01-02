@@ -97,7 +97,7 @@ async function buildSummary(
       return { community_name: "" };
     }
     const res = await pool.query<{ name: string }>(
-      `SELECT name FROM communities WHERE id = $1::uuid LIMIT 1`,
+      `SELECT name FROM communities WHERE id = $1::uuid AND deleted_at IS NULL LIMIT 1`,
       [communityId],
     );
     return { community_name: res.rows[0]?.name ?? "" };

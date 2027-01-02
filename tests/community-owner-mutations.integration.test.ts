@@ -1,0 +1,314 @@
+import { randomUUID } from "node:crypto";
+
+import type { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { buildApp } from "../src/app.js";
+import { ConsentMethod } from "../internal/privacy/parentConsent.js";
+import { getPool } from "../src/db.js";
+import { insertParentWithWspToken } from "./parentTestFixtures.js";
+import { requireIntegrationDatabase } from "./integrationDb.js";
+
+const SEED_GAME = "game-team-wed";
+const WOLVES_SLUG = "wolves";
+
+describe("community owner rename and delete (integration)", () => {
+  let skip = true;
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  let pool: Pool;
+
+  beforeAll(async () => {
+    app = await buildApp();
+    skip = !(await requireIntegrationDatabase());
+    pool = getPool();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  async function claimTeen(name: string) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: name, age_band: "teen", device_install_id: randomUUID() },
+    });
+    expect(res.statusCode).toBe(201);
+    return res.json() as { player_profile_id: string; device_token: string; household_id: string };
+  }
+
+  async function createChallenge(token: string, name: string) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { kind: "challenge", name, game_ids: [SEED_GAME] },
+    });
+    expect(res.statusCode).toBe(201);
+    return res.json().community.id as string;
+  }
+
+  async function addMemberViaInvite(ownerToken: string, communityId: string, joinerToken: string) {
+    const inviteRes = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/invites`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(inviteRes.statusCode).toBe(201);
+    const code = inviteRes.json().invite.code as string;
+    const redeem = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${joinerToken}` },
+      payload: { code },
+    });
+    expect(redeem.statusCode).toBe(200);
+  }
+
+  it("owner rename, visibility rules, seeded squad, and soft delete side effects", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+
+    const owner = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Theo Original");
+    const newName = "Theo Renamed";
+
+    const badName = await app.inject({
+      method: "PATCH",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { name: "x" },
+    });
+    expect(badName.statusCode).toBe(400);
+
+    const renamed = await app.inject({
+      method: "PATCH",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { name: newName },
+    });
+    expect(renamed.statusCode).toBe(200);
+    expect((renamed.json() as { community: { name: string } }).community.name).toBe(newName);
+
+    const detail = await app.inject({
+      method: "GET",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().community.name).toBe(newName);
+
+    const mine = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(mine.statusCode).toBe(200);
+    const mineRow = (mine.json().communities as { id: string; name: string }[]).find(
+      (c) => c.id === communityId,
+    );
+    expect(mineRow?.name).toBe(newName);
+
+    const member = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    await addMemberViaInvite(owner.device_token, communityId, member.device_token);
+
+    const memberRename = await app.inject({
+      method: "PATCH",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${member.device_token}` },
+      payload: { name: "Nope" },
+    });
+    expect(memberRename.statusCode).toBe(403);
+
+    const stranger = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const strangerRename = await app.inject({
+      method: "PATCH",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${stranger.device_token}` },
+      payload: { name: "Hidden" },
+    });
+    expect(strangerRename.statusCode).toBe(404);
+
+    const wolvesPatch = await app.inject({
+      method: "PATCH",
+      url: `/v1/communities/${WOLVES_SLUG}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { name: "Wolves Renamed" },
+    });
+    expect([403, 404]).toContain(wolvesPatch.statusCode);
+
+    const inviteRes = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/invites`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    const inviteCode = inviteRes.json().invite.code as string;
+
+    const deleted = await app.inject({
+      method: "DELETE",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(deleted.statusCode).toBe(204);
+
+    const secondDelete = await app.inject({
+      method: "DELETE",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(secondDelete.statusCode).toBe(404);
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/v1/communities/${communityId}`,
+          headers: { authorization: `Bearer ${owner.device_token}` },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(
+      (list.json().communities as { id: string }[]).some((c) => c.id === communityId),
+    ).toBe(false);
+
+    const mineAfter = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(
+      (mineAfter.json().communities as { id: string }[]).some((c) => c.id === communityId),
+    ).toBe(false);
+
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/v1/communities/${communityId}/join`,
+          headers: { authorization: `Bearer ${stranger.device_token}` },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/v1/invites/resolve/${inviteCode}`,
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/v1/invites/redeem",
+          headers: { authorization: `Bearer ${stranger.device_token}` },
+          payload: { code: inviteCode },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    const memberRows = await pool.query<{ left_at: Date | null }>(
+      `SELECT left_at FROM community_memberships
+       WHERE community_id = $1::uuid AND player_profile_id = ANY($2::uuid[])`,
+      [communityId, [owner.player_profile_id, member.player_profile_id]],
+    );
+    expect(memberRows.rows.length).toBe(2);
+    for (const row of memberRows.rows) {
+      expect(row.left_at).not.toBeNull();
+    }
+  });
+
+  it("non-owner delete is forbidden and leaves the group active", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Still Here");
+    const member = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    await addMemberViaInvite(owner.device_token, communityId, member.device_token);
+
+    const attempt = await app.inject({
+      method: "DELETE",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${member.device_token}` },
+    });
+    expect(attempt.statusCode).toBe(403);
+
+    const detail = await app.inject({
+      method: "GET",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(detail.statusCode).toBe(200);
+  });
+
+  it("parent cannot approve group_join into a deleted community", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Owner ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Pending Join");
+    const inviteRes = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/invites`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    const code = inviteRes.json().invite.code as string;
+
+    const kid = await app.inject({
+      method: "POST",
+      url: "/v1/onboarding/claim",
+      payload: { display_name: `Theo ${randomUUID().slice(0, 4)}`, age_band: "kid", device_install_id: randomUUID() },
+    });
+    expect(kid.statusCode).toBe(201);
+    const kidBody = kid.json() as { device_token: string; player_profile_id: string; household_id: string };
+
+    await pool.query(
+      `UPDATE parent_accounts SET consent_method = $2, consent_verified_at = now() WHERE household_id = $1::uuid`,
+      [kidBody.household_id, ConsentMethod.emailPlus],
+    );
+
+    const pending = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${kidBody.device_token}` },
+      payload: { code },
+    });
+    expect(pending.statusCode).toBe(202);
+    const approvalId = pending.json().approval_request_id as string;
+
+    await app.inject({
+      method: "DELETE",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+
+    const parent = await insertParentWithWspToken(pool, kidBody.household_id, { coppaVerified: true });
+    const approve = await app.inject({
+      method: "POST",
+      url: `/v1/parent/approvals/${approvalId}/approve`,
+      headers: { authorization: `Bearer ${parent.parentToken}` },
+    });
+    expect([404, 409, 410]).toContain(approve.statusCode);
+
+    const membership = await pool.query(
+      `SELECT 1 FROM community_memberships
+       WHERE community_id = $1::uuid AND player_profile_id = $2::uuid AND left_at IS NULL`,
+      [communityId, kidBody.player_profile_id],
+    );
+    expect(membership.rowCount ?? 0).toBe(0);
+  });
+});

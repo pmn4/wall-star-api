@@ -81,7 +81,7 @@ export function toHouseholdInviteJson(
 }
 
 const INVITE_GAME_JOIN = `
-  LEFT JOIN communities c ON c.id = i.community_id
+  LEFT JOIN communities c ON c.id = i.community_id AND c.deleted_at IS NULL
   LEFT JOIN LATERAL (
     SELECT cg.game_id
     FROM community_games cg
@@ -103,6 +103,7 @@ export async function loadInviteByCode(db: Db, code: string): Promise<InviteDbRo
      FROM invites i
      ${INVITE_GAME_JOIN}
      WHERE UPPER(i.code) = UPPER($1)
+       AND (i.community_id IS NULL OR c.id IS NOT NULL)
      LIMIT 1`,
     [code],
   );
@@ -121,6 +122,7 @@ export async function loadInviteById(db: Db, id: string): Promise<InviteDbRow | 
      FROM invites i
      ${INVITE_GAME_JOIN}
      WHERE i.id = $1::uuid
+       AND (i.community_id IS NULL OR c.id IS NOT NULL)
      LIMIT 1`,
     [id],
   );
