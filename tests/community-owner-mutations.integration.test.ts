@@ -79,7 +79,7 @@ describe("community owner rename and delete (integration)", () => {
       method: "PATCH",
       url: `/v1/communities/${communityId}`,
       headers: { authorization: `Bearer ${owner.device_token}` },
-      payload: { name: "x" },
+      payload: { name: "a\u200Cb" },
     });
     expect(badName.statusCode).toBe(400);
 
