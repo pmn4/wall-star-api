@@ -401,7 +401,6 @@ export type CommunityListCatalogOptions = CommunityViewerContext & {
   activeMembershipCommunityIds?: Set<string>;
 };
 
-/** Batched list stats: query count does not grow with community count. */
 function withViewerMembershipFlag(
   row: Omit<CommunityListRow, "is_member">,
   activeMembershipCommunityIds: Set<string> | undefined,
@@ -412,6 +411,7 @@ function withViewerMembershipFlag(
   return { ...row, is_member: activeMembershipCommunityIds.has(row.id) };
 }
 
+/** Batched list stats: query count does not grow with community count. */
 export async function loadCommunityListCatalog(
   pool: Pool,
   options?: CommunityListCatalogOptions,

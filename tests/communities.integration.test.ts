@@ -13,8 +13,10 @@ import {
 import { getPool } from "../src/db.js";
 import { expectNoPrivateIdentityFields } from "./expectNoPrivateIdentityFields.js";
 import { requireIntegrationDatabase } from "./integrationDb.js";
+import { insertParentWithWspToken } from "./parentTestFixtures.js";
 
 const WOLVES_SLUG = "wolves";
+const SEED_GAME = "game-team-wed";
 
 type IsolatedCommunity = {
   communityId: string;
@@ -252,6 +254,58 @@ describe("communities (integration)", () => {
       headers: { authorization: `Bearer ${player.device_token}` },
     });
     expect((detailNotJoined.json() as { community: { is_member: boolean } }).community.is_member).toBe(false);
+  });
+
+  it("?mine=true uses the group title for private challenges and never exposes private_group_name", async () => {
+    if (skip) {
+      return;
+    }
+    const groupTitle = "Fixture Crew";
+    const parentOnlyLabel = "ParentOnlyLabel";
+    const owner = await claimTeen(`Theo ${randomUUID().slice(0, 8)}`);
+    const create = await app.inject({
+      method: "POST",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { kind: "challenge", name: groupTitle, game_ids: [SEED_GAME] },
+    });
+    expect(create.statusCode).toBe(201);
+    const { parentToken } = await insertParentWithWspToken(pool, owner.household_id, { coppaVerified: true });
+    const patchVisible = await app.inject({
+      method: "PATCH",
+      url: `/v1/parent/players/${owner.player_profile_id}/private-group-name`,
+      headers: { authorization: `Bearer ${parentToken}` },
+      payload: { private_group_name_visible: true, private_group_name: parentOnlyLabel },
+    });
+    expect(patchVisible.statusCode).toBe(200);
+
+    const mineVisible = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(mineVisible.statusCode).toBe(200);
+    const mineBody = mineVisible.json() as { communities: { name: string; kind: string }[] };
+    expect(mineBody.communities.some((c) => c.kind === "challenge" && c.name === groupTitle)).toBe(true);
+    expect(JSON.stringify(mineBody)).not.toContain(parentOnlyLabel);
+
+    const patchHidden = await app.inject({
+      method: "PATCH",
+      url: `/v1/parent/players/${owner.player_profile_id}/private-group-name`,
+      headers: { authorization: `Bearer ${parentToken}` },
+      payload: { private_group_name_visible: false },
+    });
+    expect(patchHidden.statusCode).toBe(200);
+
+    const mineHidden = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(JSON.stringify(mineHidden.json())).not.toContain(parentOnlyLabel);
+    expect(
+      (mineHidden.json() as { communities: { name: string }[] }).communities.some((c) => c.name === groupTitle),
+    ).toBe(true);
   });
 
   it("is_member reflects only the authenticated player on a shared install", async () => {

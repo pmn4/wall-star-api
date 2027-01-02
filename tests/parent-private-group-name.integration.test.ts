@@ -291,6 +291,14 @@ describe("parent private group display name (integration)", () => {
     expect(JSON.stringify(bootstrap.json())).not.toContain(secretName);
 
     expectNoPrivateIdentityFields(detail.json(), secretName);
+
+    const mine = await app.inject({
+      method: "GET",
+      url: "/v1/communities?mine=true",
+      headers: { authorization: `Bearer ${kid.device_token}` },
+    });
+    expect(mine.statusCode).toBe(200);
+    expect(JSON.stringify(mine.json())).not.toContain(secretName);
   });
 
   it("after consent revoke: the toggle is false and the member sees the alias, even with ALLOW_UNVERIFIED_U13_CONSENT=true", async () => {
@@ -602,3 +610,4 @@ describe("parent private group display name (integration)", () => {
     }
   });
 });
+
