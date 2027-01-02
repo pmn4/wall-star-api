@@ -13,6 +13,7 @@ import {
   loadPrivateGroupNameFieldsForPlayers,
   loadPublishGateByPlayer,
   resolvePrivateGroupOverlayName,
+  type PrivateGroupNameFields,
 } from "../../internal/privacy/privateGroupDisplayName.js";
 import { loadUnder13FlagsForPlayers, resolvePublicLeaderboardAlias } from "../../internal/privacy/under13PublicProjection.js";
 
@@ -24,6 +25,7 @@ export function visibleCommunityMembersAllSql(): string {
   return `
   SELECT cm.community_id, cm.player_profile_id
   FROM community_memberships cm
+  JOIN communities c ON c.id = cm.community_id AND c.deleted_at IS NULL
   JOIN player_profiles pp ON pp.id = cm.player_profile_id
   JOIN parent_settings ps ON ps.household_id = pp.household_id
   LEFT JOIN player_game_privacy pgp ON pgp.player_profile_id = pp.id
@@ -45,6 +47,7 @@ export function visibleCommunityMemberSql(): string {
   return `
   SELECT cm.player_profile_id
   FROM community_memberships cm
+  JOIN communities c ON c.id = cm.community_id AND c.deleted_at IS NULL
   JOIN player_profiles pp ON pp.id = cm.player_profile_id
   JOIN parent_settings ps ON ps.household_id = pp.household_id
   LEFT JOIN player_game_privacy pgp ON pgp.player_profile_id = pp.id
@@ -139,6 +142,121 @@ async function buildDisplayNameMapForVisibleSet(
     );
   }
   return result;
+}
+
+/** Same as buildDisplayNameMapForVisibleSet without per-player DB (under-13 names must be pre-resolved). */
+function buildDisplayNameMapForVisibleSetSync(
+  gameId: string,
+  visiblePlayerIds: string[],
+  aliasByPlayer: ReadonlyMap<string, AliasStorageRow>,
+  storedGeneratedByGame: ReadonlyMap<string, Set<string>>,
+  under13Players: ReadonlySet<string>,
+  under13DisplayNameByGameAndPlayer: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const sortedVisible = [...visiblePlayerIds].sort();
+  const teenVisible = sortedVisible.filter((id) => !under13Players.has(id));
+  const fallbackIds = teenVisible.filter((playerId) => {
+    const stored = aliasByPlayer.get(playerId);
+    return !isServedAsStoredGeneratedAlias({
+      playerProfileId: playerId,
+      storedName: stored?.stored,
+      source: stored?.source,
+    });
+  });
+  const fallbackMap = buildFallbackDisplayNameMapForGame(
+    gameId,
+    fallbackIds,
+    storedGeneratedByGame.get(gameId) ?? new Set(),
+  );
+
+  const result = new Map<string, string>();
+  for (const playerId of sortedVisible) {
+    const stored = aliasByPlayer.get(playerId);
+    const input: LeaderboardAliasRowInput = {
+      playerProfileId: playerId,
+      storedName: stored?.stored,
+      source: stored?.source,
+    };
+    if (under13Players.has(playerId)) {
+      const resolved = under13DisplayNameByGameAndPlayer.get(`${gameId}:${playerId}`);
+      if (!resolved) {
+        throw new Error("Missing pre-resolved under-13 display name for community list");
+      }
+      result.set(playerId, resolved);
+      continue;
+    }
+    if (isServedAsStoredGeneratedAlias(input)) {
+      result.set(playerId, stored!.stored!.trim());
+      continue;
+    }
+    const fallback = fallbackMap.get(playerId);
+    if (fallback) {
+      result.set(playerId, fallback);
+      continue;
+    }
+    result.set(
+      playerId,
+      resolveLeaderboardDisplayName(playerId, gameId, stored?.stored, stored?.source),
+    );
+  }
+  return result;
+}
+
+async function resolveUnder13DisplayNamesForList(
+  pool: Pool,
+  entries: ReadonlyArray<{
+    gameId: string;
+    playerId: string;
+    input: LeaderboardAliasRowInput;
+  }>,
+): Promise<Map<string, string>> {
+  const resolved = new Map<string, string>();
+  if (entries.length === 0) {
+    return resolved;
+  }
+  await Promise.all(
+    entries.map(async ({ gameId, playerId, input }) => {
+      const name = await resolvePublicLeaderboardAlias(pool, playerId, gameId, input, true);
+      resolved.set(`${gameId}:${playerId}`, name);
+    }),
+  );
+  return resolved;
+}
+
+type PrivateGroupOverlayPreload = {
+  viewerMemberCommunityIds: Set<string>;
+  privateFieldsByPlayer: ReadonlyMap<string, PrivateGroupNameFields>;
+  publishGatesByPlayer: ReadonlyMap<string, boolean>;
+};
+
+function applyPrivateGroupNameOverlaySync(
+  communityId: string,
+  visiblePlayerIds: string[],
+  namesByPlayer: Map<string, string>,
+  viewer: CommunityViewerContext | undefined,
+  preload: PrivateGroupOverlayPreload | undefined,
+): Map<string, string> {
+  const viewerId = viewer?.viewerPlayerProfileId;
+  if (!viewerId || !preload?.viewerMemberCommunityIds.has(communityId)) {
+    return namesByPlayer;
+  }
+  const overlaid = new Map<string, string>();
+  for (const playerId of visiblePlayerIds) {
+    const alias = namesByPlayer.get(playerId);
+    if (!alias) {
+      continue;
+    }
+    overlaid.set(
+      playerId,
+      resolvePrivateGroupOverlayName(
+        alias,
+        preload.privateFieldsByPlayer.get(playerId),
+        true,
+        preload.publishGatesByPlayer.get(playerId) === true,
+      ),
+    );
+  }
+  return overlaid;
 }
 
 export type CommunityViewerContext = {
@@ -451,15 +569,63 @@ export async function loadCommunityListCatalog(
     });
   }
 
-  const allVisiblePlayerIds = [...visibleByCommunity.values()].flat();
+  const allVisiblePlayerIds = [...new Set([...visibleByCommunity.values()].flat())];
   const under13AllVisible = await loadUnder13FlagsForPlayers(pool, allVisiblePlayerIds);
 
-  return Promise.all(
-    communities.rows.map(async (row) => {
-      const visiblePlayerIds = visibleByCommunity.get(row.id) ?? [];
-      const leaderRow = leadersByCommunity.get(row.id);
-      if (visiblePlayerIds.length === 0) {
-        return withViewerMembershipFlag(
+  const under13ResolveEntries: {
+    gameId: string;
+    playerId: string;
+    input: LeaderboardAliasRowInput;
+  }[] = [];
+  for (const row of communities.rows) {
+    const visiblePlayerIds = visibleByCommunity.get(row.id) ?? [];
+    const gameId = primaryGameByCommunity.get(row.id);
+    if (!gameId || visiblePlayerIds.length === 0) {
+      continue;
+    }
+    for (const playerId of visiblePlayerIds) {
+      if (!under13AllVisible.has(playerId)) {
+        continue;
+      }
+      const stored = aliasByGameAndPlayer.get(`${gameId}:${playerId}`);
+      under13ResolveEntries.push({
+        gameId,
+        playerId,
+        input: {
+          playerProfileId: playerId,
+          storedName: stored?.stored,
+          source: stored?.source,
+        },
+      });
+    }
+  }
+  const under13DisplayNameByGameAndPlayer = await resolveUnder13DisplayNamesForList(
+    pool,
+    under13ResolveEntries,
+  );
+
+  let privateGroupOverlayPreload: PrivateGroupOverlayPreload | undefined;
+  const viewerId = viewer?.viewerPlayerProfileId;
+  if (viewerId && activeMembershipCommunityIds) {
+    // One preload for the whole catalog — no per-community membership or privacy round trips.
+    const [privateFieldsByPlayer, publishGatesByPlayer] = await Promise.all([
+      loadPrivateGroupNameFieldsForPlayers(pool, allVisiblePlayerIds),
+      loadPublishGateByPlayer(pool, allVisiblePlayerIds),
+    ]);
+    privateGroupOverlayPreload = {
+      viewerMemberCommunityIds: activeMembershipCommunityIds,
+      privateFieldsByPlayer,
+      publishGatesByPlayer,
+    };
+  }
+
+  const rows: CommunityListRow[] = [];
+  for (const row of communities.rows) {
+    const visiblePlayerIds = visibleByCommunity.get(row.id) ?? [];
+    const leaderRow = leadersByCommunity.get(row.id);
+    if (visiblePlayerIds.length === 0) {
+      rows.push(
+        withViewerMembershipFlag(
           {
             id: row.id,
             slug: row.slug,
@@ -468,12 +634,15 @@ export async function loadCommunityListCatalog(
             current_leader: null,
           },
           activeMembershipCommunityIds,
-        );
-      }
+        ),
+      );
+      continue;
+    }
 
-      const gameId = primaryGameByCommunity.get(row.id);
-      if (!gameId) {
-        return withViewerMembershipFlag(
+    const gameId = primaryGameByCommunity.get(row.id);
+    if (!gameId) {
+      rows.push(
+        withViewerMembershipFlag(
           {
             id: row.id,
             slug: row.slug,
@@ -482,44 +651,47 @@ export async function loadCommunityListCatalog(
             current_leader: null,
           },
           activeMembershipCommunityIds,
-        );
-      }
-
-      const aliasByPlayer = new Map<string, AliasStorageRow>();
-      for (const playerId of visiblePlayerIds) {
-        const stored = aliasByGameAndPlayer.get(`${gameId}:${playerId}`);
-        if (stored) {
-          aliasByPlayer.set(playerId, stored);
-        }
-      }
-      const under13ForCommunity = new Set(
-        visiblePlayerIds.filter((id) => under13AllVisible.has(id)),
+        ),
       );
-      let namesByPlayer = await buildDisplayNameMapForVisibleSet(
-        pool,
-        gameId,
-        visiblePlayerIds,
-        aliasByPlayer,
-        storedGeneratedByGame,
-        under13ForCommunity,
-      );
-      namesByPlayer = await applyPrivateGroupNameOverlay(
-        pool,
-        row.id,
-        visiblePlayerIds,
-        namesByPlayer,
-        viewer,
-      );
+      continue;
+    }
 
-      let current_leader: CommunityLeaderRow | null = null;
-      if (leaderRow) {
-        const leaderboard_display_name = namesByPlayer.get(leaderRow.player_profile_id);
-        if (leaderboard_display_name) {
-          current_leader = { leaderboard_display_name, rep_count: leaderRow.rep_count };
-        }
+    const aliasByPlayer = new Map<string, AliasStorageRow>();
+    for (const playerId of visiblePlayerIds) {
+      const stored = aliasByGameAndPlayer.get(`${gameId}:${playerId}`);
+      if (stored) {
+        aliasByPlayer.set(playerId, stored);
       }
+    }
+    const under13ForCommunity = new Set(
+      visiblePlayerIds.filter((id) => under13AllVisible.has(id)),
+    );
+    let namesByPlayer = buildDisplayNameMapForVisibleSetSync(
+      gameId,
+      visiblePlayerIds,
+      aliasByPlayer,
+      storedGeneratedByGame,
+      under13ForCommunity,
+      under13DisplayNameByGameAndPlayer,
+    );
+    namesByPlayer = applyPrivateGroupNameOverlaySync(
+      row.id,
+      visiblePlayerIds,
+      namesByPlayer,
+      viewer,
+      privateGroupOverlayPreload,
+    );
 
-      return withViewerMembershipFlag(
+    let current_leader: CommunityLeaderRow | null = null;
+    if (leaderRow) {
+      const leaderboard_display_name = namesByPlayer.get(leaderRow.player_profile_id);
+      if (leaderboard_display_name) {
+        current_leader = { leaderboard_display_name, rep_count: leaderRow.rep_count };
+      }
+    }
+
+    rows.push(
+      withViewerMembershipFlag(
         {
           id: row.id,
           slug: row.slug,
@@ -528,9 +700,10 @@ export async function loadCommunityListCatalog(
           current_leader,
         },
         activeMembershipCommunityIds,
-      );
-    }),
-  );
+      ),
+    );
+  }
+  return rows;
 }
 
 export async function countVisibleCommunityMembers(pool: Pool, communityId: string): Promise<number> {
