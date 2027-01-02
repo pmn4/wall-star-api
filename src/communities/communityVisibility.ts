@@ -392,13 +392,32 @@ export type CommunityListRow = {
   name: string;
   visible_member_count: number;
   current_leader: CommunityLeaderRow | null;
+  /** Present only when the caller is device-authenticated; active membership for that player. */
+  is_member?: boolean;
+};
+
+export type CommunityListCatalogOptions = CommunityViewerContext & {
+  /** When set, each row includes is_member for the authenticated viewer. */
+  activeMembershipCommunityIds?: Set<string>;
 };
 
 /** Batched list stats: query count does not grow with community count. */
+function withViewerMembershipFlag(
+  row: Omit<CommunityListRow, "is_member">,
+  activeMembershipCommunityIds: Set<string> | undefined,
+): CommunityListRow {
+  if (activeMembershipCommunityIds === undefined) {
+    return row;
+  }
+  return { ...row, is_member: activeMembershipCommunityIds.has(row.id) };
+}
+
 export async function loadCommunityListCatalog(
   pool: Pool,
-  viewer?: CommunityViewerContext,
+  options?: CommunityListCatalogOptions,
 ): Promise<CommunityListRow[]> {
+  const viewer = options;
+  const activeMembershipCommunityIds = options?.activeMembershipCommunityIds;
   const communities = await pool.query<{ id: string; slug: string; name: string }>(
     `SELECT id::text, slug, name FROM communities WHERE visibility = 'public' ORDER BY name`,
   );
@@ -440,24 +459,30 @@ export async function loadCommunityListCatalog(
       const visiblePlayerIds = visibleByCommunity.get(row.id) ?? [];
       const leaderRow = leadersByCommunity.get(row.id);
       if (visiblePlayerIds.length === 0) {
-        return {
-          id: row.id,
-          slug: row.slug,
-          name: row.name,
-          visible_member_count: 0,
-          current_leader: null,
-        };
+        return withViewerMembershipFlag(
+          {
+            id: row.id,
+            slug: row.slug,
+            name: row.name,
+            visible_member_count: 0,
+            current_leader: null,
+          },
+          activeMembershipCommunityIds,
+        );
       }
 
       const gameId = primaryGameByCommunity.get(row.id);
       if (!gameId) {
-        return {
-          id: row.id,
-          slug: row.slug,
-          name: row.name,
-          visible_member_count: visiblePlayerIds.length,
-          current_leader: null,
-        };
+        return withViewerMembershipFlag(
+          {
+            id: row.id,
+            slug: row.slug,
+            name: row.name,
+            visible_member_count: visiblePlayerIds.length,
+            current_leader: null,
+          },
+          activeMembershipCommunityIds,
+        );
       }
 
       const aliasByPlayer = new Map<string, AliasStorageRow>();
@@ -494,13 +519,16 @@ export async function loadCommunityListCatalog(
         }
       }
 
-      return {
-        id: row.id,
-        slug: row.slug,
-        name: row.name,
-        visible_member_count: visiblePlayerIds.length,
-        current_leader,
-      };
+      return withViewerMembershipFlag(
+        {
+          id: row.id,
+          slug: row.slug,
+          name: row.name,
+          visible_member_count: visiblePlayerIds.length,
+          current_leader,
+        },
+        activeMembershipCommunityIds,
+      );
     }),
   );
 }
