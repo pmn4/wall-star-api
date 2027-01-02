@@ -41,3 +41,6 @@
 - Owner transfer before leave when a coach/owner wants to hand off without deleting history.
 - Parent (`wsp_`) read path for coach-owned teams (`GET` detail / `?mine=true`) when the coach UI needs it.
 - Rolling back migration `1735068100000` drops `visibility`; private groups would appear in public catalog until code is redeployed — only relevant for manual DB rollback.
+- Rolling back migration `1735069200000` drops `deleted_at`; soft-deleted groups become visible/joinable again while memberships stay ended — manual DB rollback only.
+- Soft-delete vs concurrent redeem/approve: rare deadlock (one txn aborted, delete returns 503); optional follow-up is community `FOR SHARE` before invite lock or retry on `40P01`.
+- Under-13 owner rename skips parent approval (create still gates on approval); product may want rename to mirror create later.
