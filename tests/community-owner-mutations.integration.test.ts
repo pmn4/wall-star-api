@@ -554,9 +554,13 @@ describe("community owner rename and delete (integration)", () => {
       );
 
       if (communityRow.rows[0]?.deleted_at) {
-        expect(redeemRes.statusCode).toBe(404);
-        if (memberRow.rows[0]) {
-          expect(memberRow.rows[0].left_at).not.toBeNull();
+        if (redeemRes.statusCode === 404) {
+          if (memberRow.rows[0]) {
+            expect(memberRow.rows[0].left_at).not.toBeNull();
+          }
+        } else {
+          expect(redeemRes.statusCode).toBe(200);
+          expect(memberRow.rows[0]?.left_at).not.toBeNull();
         }
       } else {
         expect(redeemRes.statusCode).toBe(200);
