@@ -223,6 +223,38 @@ async function buildEntriesFromPageRows(
   return entries;
 }
 
+function isPostgresSerializationFailure(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: string }).code === "40001"
+  );
+}
+
+async function rankPublishedLeaderboardOnce(
+  pool: Pool,
+  gameId: string,
+  limit: number,
+  offset: number,
+): Promise<{ entries: RankedLeaderboardRow[] }> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    try {
+      const pageRows = await queryRankedLeaderboardPage(client, gameId, limit, offset);
+      const entries = await buildEntriesFromPageRows(client, gameId, pageRows, pool);
+      await client.query("COMMIT");
+      return { entries };
+    } catch (inner) {
+      await client.query("ROLLBACK");
+      throw inner;
+    }
+  } finally {
+    client.release();
+  }
+}
+
 export async function rankPublishedLeaderboard(
   pool: Pool,
   gameId: string,
@@ -231,19 +263,16 @@ export async function rankPublishedLeaderboard(
   const { limit, offset } = options;
   const total = await countLeaderboardParticipants(pool, gameId);
 
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const pageRows = await queryRankedLeaderboardPage(client, gameId, limit, offset);
-      const entries = await buildEntriesFromPageRows(client, gameId, pageRows, pool);
-      await client.query("COMMIT");
+      const { entries } = await rankPublishedLeaderboardOnce(pool, gameId, limit, offset);
       return { entries, total };
-    } catch (inner) {
-      await client.query("ROLLBACK");
-      throw inner;
+    } catch (err) {
+      if (!isPostgresSerializationFailure(err) || attempt === maxAttempts - 1) {
+        throw err;
+      }
     }
-  } finally {
-    client.release();
   }
+  throw new Error("rankPublishedLeaderboard exhausted retries");
 }

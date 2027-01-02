@@ -352,10 +352,16 @@ export async function registerCommunityGroupRoutes(app: FastifyInstance): Promis
         return;
       }
 
-      await pool.query(`UPDATE communities SET name = $2 WHERE id = $1::uuid`, [
-        resolved.id,
-        parsedBody.normalizedName,
-      ]);
+      const renamed = await pool.query(
+        `UPDATE communities SET name = $2
+         WHERE id = $1::uuid AND deleted_at IS NULL
+         RETURNING id::text`,
+        [resolved.id, parsedBody.normalizedName],
+      );
+      if (!renamed.rows[0]) {
+        void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Community not found"));
+        return;
+      }
 
       const payload = await loadCommunityDetailPayload(pool, resolved.id, devicePrincipal.playerProfileId);
       if (!payload) {

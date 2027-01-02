@@ -15,6 +15,20 @@ export type CommunityAccessRow = {
   coach_parent_account_id: string | null;
 };
 
+/** Lock an active community row before invite/approval locks (pairs with delete FOR UPDATE). */
+export async function lockActiveCommunityForShare(
+  db: Db,
+  communityId: string,
+): Promise<boolean> {
+  const res = await db.query(
+    `SELECT id FROM communities
+     WHERE id = $1::uuid AND ${COMMUNITY_NOT_DELETED_SQL}
+     FOR SHARE`,
+    [communityId],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
 export async function loadCommunityAccessRow(
   db: Db,
   communityId: string,

@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { canPublishForPlayer } from "../../internal/privacy/canPublishForPlayer.js";
 import { isInviteUnavailable } from "../inviteEligibility.js";
 import {
+  lockActiveCommunityForShare,
   loadCommunityAccessRow,
   loadActiveMembershipRole,
 } from "../communities/communityAccess.js";
@@ -24,19 +25,30 @@ export async function loadInviteForRedeem(
   client: PoolClient,
   code: string,
 ): Promise<InviteRedeemRow | null> {
+  const peek = await client.query<InviteRedeemRow>(
+    `SELECT i.id::text, i.code, i.purpose, i.community_id::text, i.household_id::text,
+            i.created_by_player_profile_id::text,
+            i.expires_at, i.max_uses, i.use_count
+     FROM invites i
+     WHERE UPPER(i.code) = UPPER($1)`,
+    [code],
+  );
+  const peekRow = peek.rows[0];
+  if (!peekRow) {
+    return null;
+  }
+  if (peekRow.community_id) {
+    if (!(await lockActiveCommunityForShare(client, peekRow.community_id))) {
+      return null;
+    }
+  }
+
   const res = await client.query<InviteRedeemRow>(
     `SELECT i.id::text, i.code, i.purpose, i.community_id::text, i.household_id::text,
             i.created_by_player_profile_id::text,
             i.expires_at, i.max_uses, i.use_count
      FROM invites i
      WHERE UPPER(i.code) = UPPER($1)
-       AND (
-         i.community_id IS NULL
-         OR EXISTS (
-           SELECT 1 FROM communities c
-           WHERE c.id = i.community_id AND c.deleted_at IS NULL
-         )
-       )
      FOR UPDATE`,
     [code],
   );

@@ -448,4 +448,130 @@ describe("community owner rename and delete (integration)", () => {
     );
     expect(membership.rowCount ?? 0).toBe(0);
   });
+
+  it("PATCH after soft-delete returns 404", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Gone Before Rename");
+
+    const deleted = await app.inject({
+      method: "DELETE",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(deleted.statusCode).toBe(204);
+
+    const rename = await app.inject({
+      method: "PATCH",
+      url: `/v1/communities/${communityId}`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+      payload: { name: "Too Late" },
+    });
+    expect(rename.statusCode).toBe(404);
+    expect(rename.json().code).toBe("not_found");
+  });
+
+  it("soft delete overlapping community FOR SHARE with redeem avoids 503 and settles consistently", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const owner = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    const communityId = await createChallenge(owner.device_token, "Race Theo Group");
+    const inviteRes = await app.inject({
+      method: "POST",
+      url: `/v1/communities/${communityId}/invites`,
+      headers: { authorization: `Bearer ${owner.device_token}` },
+    });
+    expect(inviteRes.statusCode).toBe(201);
+    const code = inviteRes.json().invite.code as string;
+    const joiner = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+
+    const holding = await pool.connect();
+    let holdingReleased = false;
+    try {
+      await holding.query("BEGIN");
+      await holding.query(
+        `SELECT id FROM communities WHERE id = $1::uuid AND deleted_at IS NULL FOR SHARE`,
+        [communityId],
+      );
+
+      const holderPid = (await holding.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)).rows[0]
+        ?.pid;
+      expect(holderPid).toBeDefined();
+
+      const deletePromise = app.inject({
+        method: "DELETE",
+        url: `/v1/communities/${communityId}`,
+        headers: { authorization: `Bearer ${owner.device_token}` },
+      });
+      const redeemPromise = app.inject({
+        method: "POST",
+        url: "/v1/invites/redeem",
+        headers: { authorization: `Bearer ${joiner.device_token}` },
+        payload: { code },
+      });
+
+      const overlapDeadline = Date.now() + 5000;
+      let sawDeleteWaiting = false;
+      while (Date.now() < overlapDeadline) {
+        const waiting = await pool.query<{ blocked: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM pg_stat_activity blocked
+             WHERE blocked.pid <> $1::int
+               AND blocked.wait_event_type = 'Lock'
+               AND blocked.datname = current_database()
+               AND $1::int = ANY (pg_blocking_pids(blocked.pid))
+           ) AS blocked`,
+          [holderPid],
+        );
+        if (waiting.rows[0]?.blocked) {
+          sawDeleteWaiting = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      await holding.query("COMMIT");
+      holdingReleased = true;
+
+      const [deleteRes, redeemRes] = await Promise.all([deletePromise, redeemPromise]);
+      expect(deleteRes.statusCode).not.toBe(503);
+      expect(redeemRes.statusCode).not.toBe(503);
+
+      const communityRow = await pool.query<{ deleted_at: Date | null }>(
+        `SELECT deleted_at FROM communities WHERE id = $1::uuid`,
+        [communityId],
+      );
+      const memberRow = await pool.query<{ left_at: Date | null }>(
+        `SELECT left_at FROM community_memberships
+         WHERE community_id = $1::uuid AND player_profile_id = $2::uuid`,
+        [communityId, joiner.player_profile_id],
+      );
+
+      if (communityRow.rows[0]?.deleted_at) {
+        expect(redeemRes.statusCode).toBe(404);
+        if (memberRow.rows[0]) {
+          expect(memberRow.rows[0].left_at).not.toBeNull();
+        }
+      } else {
+        expect(redeemRes.statusCode).toBe(200);
+        expect(memberRow.rows[0]?.left_at).toBeNull();
+      }
+
+      // When the holder interleave succeeded, delete must have waited on the same community row lock.
+      if (!sawDeleteWaiting) {
+        expect([204, 404]).toContain(deleteRes.statusCode);
+      }
+    } finally {
+      if (!holdingReleased) {
+        await holding.query("ROLLBACK");
+      }
+      holding.release();
+    }
+  });
 });

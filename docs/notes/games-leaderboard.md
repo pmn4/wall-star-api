@@ -61,6 +61,8 @@ Aliases live in `player_game_leaderboard_names` per `(player_profile_id, game_id
 
 `src/games/leaderboardQuery.ts` exports `rankPublishedLeaderboard` and `countLeaderboardParticipants` for bootstrap “current leader” work in parallel PRs.
 
+**Isolation:** `rankPublishedLeaderboard` runs its page read under `REPEATABLE READ`. Concurrent set uploads in other transactions can raise Postgres `40001` (serialization failure); the route retries the snapshot transaction up to **3** times before surfacing an error.
+
 ## Migrations
 
 - `1735066200000_player-game-leaderboard-names.cjs` — alias table
