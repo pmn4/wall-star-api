@@ -287,7 +287,7 @@ describe("games + leaderboard (integration)", () => {
       },
     });
 
-    const parentId = await insertParentAccountFixture(pool, kid.household_id);
+    const parentId = await insertParentAccountFixture(pool, kid.household_id, { coppaVerified: true });
     await app.inject({
       method: "POST",
       url: `/v1/parent/approvals/${kid.parent_approval_request_id}/approve`,

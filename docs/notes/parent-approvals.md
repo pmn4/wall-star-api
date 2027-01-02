@@ -45,11 +45,11 @@ Newest first, max **100** rows, **only** the authenticated parent’s `household
 
 ## Approve — `POST /v1/parent/approvals/:requestId/approve`
 
-Works in every `NODE_ENV`. Real gate: valid `wsp_`, row in parent household, pending status, and `canPublishForPlayer` for group + publish side effects.
+Works in every `NODE_ENV`. Real gate: valid `wsp_`, row in parent household, pending status, and `canPublishForPlayer` before any approve side effects (same as groups).
 
 | `request_type` | Side effects |
 |----------------|--------------|
-| `onboarding_claim` | Status → `approved`; publishes held sets only if consent allows |
+| `onboarding_claim` | When consent allows: status → `approved`; publishes held sets. Otherwise **403** and row stays `pending` |
 | `group_create` | Creates private challenge; status → `approved` |
 | `group_join` | Membership + invite `use_count` when invite still valid |
 
@@ -57,7 +57,7 @@ Works in every `NODE_ENV`. Real gate: valid `wsp_`, row in parent household, pen
 |------|------|------|
 | 404 | `not_found` | Unknown id **or** another household’s id (no leak) |
 | 409 | `conflict` | Not `pending` (replay after approve/deny) |
-| 403 | `parent_consent_required` | Group approve or publish blocked by consent |
+| 403 | `parent_consent_required` | `onboarding_claim`, `group_create`, or `group_join` blocked by consent (no state change) |
 | 410 | `invite_expired` | `group_join` invite no longer redeemable (row stays `pending`) |
 
 **200** body varies by type (`status`, optional `community_id`, `sets_published`, etc.).
