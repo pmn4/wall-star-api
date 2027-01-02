@@ -25,11 +25,18 @@ export async function loadInviteForRedeem(
   code: string,
 ): Promise<InviteRedeemRow | null> {
   const res = await client.query<InviteRedeemRow>(
-    `SELECT id::text, code, purpose, community_id::text, household_id::text,
-            created_by_player_profile_id::text,
-            expires_at, max_uses, use_count
-     FROM invites
-     WHERE UPPER(code) = UPPER($1)
+    `SELECT i.id::text, i.code, i.purpose, i.community_id::text, i.household_id::text,
+            i.created_by_player_profile_id::text,
+            i.expires_at, i.max_uses, i.use_count
+     FROM invites i
+     WHERE UPPER(i.code) = UPPER($1)
+       AND (
+         i.community_id IS NULL
+         OR EXISTS (
+           SELECT 1 FROM communities c
+           WHERE c.id = i.community_id AND c.deleted_at IS NULL
+         )
+       )
      FOR UPDATE`,
     [code],
   );

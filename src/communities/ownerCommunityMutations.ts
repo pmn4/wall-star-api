@@ -13,8 +13,8 @@ type Db = Pool | PoolClient;
 export type OwnerMutationDecision = "ok" | "not_found" | "forbidden";
 
 /**
- * Challenge-group owner mutations (rename/delete): hide deleted or invisible groups,
- * forbid seeded/team rows, and distinguish members from strangers.
+ * Player-owner mutations (rename/delete): hide deleted or invisible groups,
+ * forbid rows without owner_player_profile_id, and distinguish members from strangers.
  */
 export async function decideOwnerCommunityMutation(
   db: Db,
@@ -28,7 +28,7 @@ export async function decideOwnerCommunityMutation(
   if (!(await viewerMaySeeCommunity(db, community, viewerPlayerProfileId))) {
     return "not_found";
   }
-  if (community.kind !== "challenge" || !community.owner_player_profile_id) {
+  if (!community.owner_player_profile_id) {
     return "forbidden";
   }
   const role = await loadActiveMembershipRole(db, communityId, viewerPlayerProfileId);
@@ -61,7 +61,7 @@ export function parseCommunityRenameBody(
   return { ok: true, normalizedName: nameCheck.normalized };
 }
 
-/** Soft-delete a challenge group and end memberships, invites, and pending join approvals. */
+/** Soft-delete a player-owned group and end memberships, invites, and pending join approvals. */
 export async function softDeleteChallengeCommunity(
   client: PoolClient,
   communityId: string,

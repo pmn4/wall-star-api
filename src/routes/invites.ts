@@ -10,6 +10,7 @@ import { insertInvite, resolveInviteCreateTarget } from "../invites/createInvite
 import {
   inviteStatusForRow,
   listHouseholdInvites,
+  inviteCommunityStillActive,
   loadInviteByCode,
   loadInviteById,
   toHouseholdInviteJson,
@@ -256,8 +257,9 @@ export async function registerInviteRoutes(app: FastifyInstance): Promise<void> 
     async (request, reply) => {
       const { code } = request.params as { code: string };
       try {
-        const row = await loadInviteByCode(getPool(), code);
-        if (!row) {
+        const pool = getPool();
+        const row = await loadInviteByCode(pool, code);
+        if (!row || !(await inviteCommunityStillActive(pool, row.community_id))) {
           void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
           return;
         }
@@ -403,8 +405,9 @@ export async function registerInviteRoutes(app: FastifyInstance): Promise<void> 
         return;
       }
       try {
-        const row = await loadInviteById(getPool(), id);
-        if (!row) {
+        const pool = getPool();
+        const row = await loadInviteById(pool, id);
+        if (!row || !(await inviteCommunityStillActive(pool, row.community_id))) {
           void reply.status(404).send(errorBody(ApiErrorCode.notFound, "Invite not found"));
           return;
         }

@@ -11,6 +11,7 @@ import { requireIntegrationDatabase } from "./integrationDb.js";
 
 const SEED_GAME = "game-team-wed";
 const WOLVES_SLUG = "wolves";
+const UNKNOWN_INVITE_CODE = "ZZZZNOTACODE";
 
 describe("community owner rename and delete (integration)", () => {
   let skip = true;
@@ -46,6 +47,19 @@ describe("community owner rename and delete (integration)", () => {
     });
     expect(res.statusCode).toBe(201);
     return res.json().community.id as string;
+  }
+
+  async function insertAdultSignal(parentAccountId: string, householdId: string): Promise<void> {
+    await pool.query(
+      `INSERT INTO parent_consent_requests (
+         household_id, parent_account_id, channel, destination,
+         code_hash, link_token_hash, expires_at, confirmed_at,
+         adult_signal_source, adult_signal_value, adult_signal_at
+       ) VALUES ($1::uuid, $2::uuid, 'email', 'coach@example.test', $3, $4,
+         now() + interval '1 day', now(),
+         'apple_declared_age_range', '18+', now())`,
+      [householdId, parentAccountId, randomUUID(), randomUUID()],
+    );
   }
 
   async function addMemberViaInvite(ownerToken: string, communityId: string, joinerToken: string) {
@@ -145,6 +159,7 @@ describe("community owner rename and delete (integration)", () => {
       headers: { authorization: `Bearer ${owner.device_token}` },
     });
     const inviteCode = inviteRes.json().invite.code as string;
+    const inviteId = inviteRes.json().invite.id as string;
 
     const deleted = await app.inject({
       method: "DELETE",
@@ -198,25 +213,42 @@ describe("community owner rename and delete (integration)", () => {
       ).statusCode,
     ).toBe(404);
 
-    expect(
-      (
-        await app.inject({
-          method: "GET",
-          url: `/v1/invites/resolve/${inviteCode}`,
-        })
-      ).statusCode,
-    ).toBe(404);
+    const unknownResolve = await app.inject({
+      method: "GET",
+      url: `/v1/invites/resolve/${UNKNOWN_INVITE_CODE}`,
+    });
+    const deletedResolve = await app.inject({
+      method: "GET",
+      url: `/v1/invites/resolve/${inviteCode}`,
+    });
+    expect(deletedResolve.statusCode).toBe(unknownResolve.statusCode);
+    expect(deletedResolve.json()).toEqual(unknownResolve.json());
 
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: "/v1/invites/redeem",
-          headers: { authorization: `Bearer ${stranger.device_token}` },
-          payload: { code: inviteCode },
-        })
-      ).statusCode,
-    ).toBe(404);
+    const unknownRedeem = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${stranger.device_token}` },
+      payload: { code: UNKNOWN_INVITE_CODE },
+    });
+    const deletedRedeem = await app.inject({
+      method: "POST",
+      url: "/v1/invites/redeem",
+      headers: { authorization: `Bearer ${stranger.device_token}` },
+      payload: { code: inviteCode },
+    });
+    expect(deletedRedeem.statusCode).toBe(unknownRedeem.statusCode);
+    expect(deletedRedeem.json()).toEqual(unknownRedeem.json());
+
+    const unknownRetry = await app.inject({
+      method: "POST",
+      url: `/v1/invites/${randomUUID()}/retry`,
+    });
+    const deletedRetry = await app.inject({
+      method: "POST",
+      url: `/v1/invites/${inviteId}/retry`,
+    });
+    expect(deletedRetry.statusCode).toBe(unknownRetry.statusCode);
+    expect(deletedRetry.json()).toEqual(unknownRetry.json());
 
     const memberRows = await pool.query<{ left_at: Date | null }>(
       `SELECT left_at FROM community_memberships
@@ -227,6 +259,93 @@ describe("community owner rename and delete (integration)", () => {
     for (const row of memberRows.rows) {
       expect(row.left_at).not.toBeNull();
     }
+  });
+
+  it("coach team group has no player owner: PATCH and DELETE return 403", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const coachHousehold = randomUUID();
+    await pool.query(`INSERT INTO households (id) VALUES ($1::uuid)`, [coachHousehold]);
+    const parent = await insertParentWithWspToken(pool, coachHousehold, { coppaVerified: true });
+    await insertAdultSignal(parent.parentAccountId, coachHousehold);
+    const teamRes = await app.inject({
+      method: "POST",
+      url: "/v1/communities",
+      headers: { authorization: `Bearer ${parent.parentToken}` },
+      payload: { kind: "team", name: "Coach Theo Team", game_ids: [SEED_GAME] },
+    });
+    expect(teamRes.statusCode).toBe(201);
+    const teamId = teamRes.json().community.id as string;
+    const teen = await claimTeen(`Theo ${randomUUID().slice(0, 4)}`);
+    expect(
+      (
+        await app.inject({
+          method: "PATCH",
+          url: `/v1/communities/${teamId}`,
+          headers: { authorization: `Bearer ${teen.device_token}` },
+          payload: { name: "Nope" },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: `/v1/communities/${teamId}`,
+          headers: { authorization: `Bearer ${teen.device_token}` },
+        })
+      ).statusCode,
+    ).toBe(403);
+  });
+
+  it("deleted public community omitted from bootstrap and community list; feed scope rejects id", async (ctx) => {
+    if (skip) {
+      ctx.skip();
+      return;
+    }
+    const communityId = randomUUID();
+    const slug = `pub-${communityId.slice(0, 8)}`;
+    await pool.query(
+      `INSERT INTO communities (id, slug, name, visibility) VALUES ($1::uuid, $2, $3, 'public')`,
+      [communityId, slug, `Theo Public ${slug}`],
+    );
+    await pool.query(
+      `INSERT INTO community_games (community_id, game_id)
+       SELECT $1::uuid, g.id FROM games g WHERE g.slug = $2 LIMIT 1`,
+      [communityId, SEED_GAME],
+    );
+
+    const bootBefore = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+    expect(bootBefore.statusCode).toBe(200);
+    expect(
+      (bootBefore.json().catalog.communities as { id: string }[]).some((c) => c.id === communityId),
+    ).toBe(true);
+
+    const listBefore = await app.inject({ method: "GET", url: "/v1/communities" });
+    expect(
+      (listBefore.json().communities as { id: string }[]).some((c) => c.id === communityId),
+    ).toBe(true);
+
+    const feedBefore = await app.inject({ method: "GET", url: `/v1/feed?community_id=${communityId}` });
+    expect(feedBefore.statusCode).toBe(200);
+
+    await pool.query(`UPDATE communities SET deleted_at = now() WHERE id = $1::uuid`, [communityId]);
+
+    const bootAfter = await app.inject({ method: "GET", url: "/v1/bootstrap" });
+    expect(
+      (bootAfter.json().catalog.communities as { id: string }[]).some((c) => c.id === communityId),
+    ).toBe(false);
+
+    const listAfter = await app.inject({ method: "GET", url: "/v1/communities" });
+    expect(
+      (listAfter.json().communities as { id: string }[]).some((c) => c.id === communityId),
+    ).toBe(false);
+
+    const feedAfter = await app.inject({ method: "GET", url: `/v1/feed?community_id=${communityId}` });
+    expect(feedAfter.statusCode).toBe(400);
+    expect(feedAfter.json().message).toMatch(/Unknown community_id/i);
   });
 
   it("non-owner delete is forbidden and leaves the group active", async (ctx) => {

@@ -32,8 +32,8 @@
 
 ## Owner rename and delete (`wst_`, challenge groups)
 
-- **`PATCH /v1/communities/:id`** with `{ name }` — same `validatePrivateGroupName` rules as create. **200** returns the same `{ community }` shape as `GET` detail. **403** when the caller is a member but not the challenge owner; **404** when the group is unknown, soft-deleted, or not visible; seeded `standard` / coach `team` rows have no player owner and return **403** (or **404** when not visible).
-- **`DELETE /v1/communities/:id`** — challenge owner only; **204** soft-deletes (`communities.deleted_at`), sets `left_at` on active memberships, expires community invites, and **denies** pending `group_join` approvals. Second delete **404**. Deleted groups are omitted from list/detail/mine/join and community invites behave like unknown codes on resolve/redeem.
+- **`PATCH /v1/communities/:id`** with `{ name }` — same `validatePrivateGroupName` rules as create. **200** returns the same `{ community }` shape as `GET` detail. **403** when the caller is a member but not the player owner (`owner_player_profile_id` + membership `role=owner`); **404** when the group is unknown, soft-deleted, or not visible. Seeded `standard` squads and coach `team` groups (`coach_parent_account_id` only, no `owner_player_profile_id`) return **403**.
+- **`DELETE /v1/communities/:id`** — same player-owner rules as PATCH; **204** soft-deletes (`communities.deleted_at`), sets `left_at` on active memberships, expires community invites, and **denies** pending `group_join` approvals. Second delete **404**. Deleted groups are omitted from list/detail/mine/bootstrap; community invites return the same **404** body as an unknown code on resolve/redeem/retry (not **410** expired).
 - Migration: `1735069200000_communities-deleted-at.cjs` adds nullable `deleted_at`.
 
 ## Follow-ups
